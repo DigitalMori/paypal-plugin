@@ -53,10 +53,10 @@ class PayPalPlugin(BasePlugin):
                     "label": N_("PayPal Button"),
                     "category": "ZenShop Widgets",
                     "content": """
-                        <div class="zenshop-dynamic-widget w-full my-4" data-widget="plugin-widget" data-zenshop-widget="plugin-widget" data-plugin="paypal">
-                            <button type="button" onclick="alert('PayPal Payment Successful! (Simulation)'); localStorage.removeItem('zenshop_cart'); window.dispatchEvent(new Event('zenshop:cart-updated')); window.location.href='/';" class="w-full py-3.5 bg-[#FFC439] text-[#003087] font-black text-sm hover:bg-[#FFD15C] shadow-lg shadow-[#FFC439]/20 flex items-center justify-center gap-2 rounded-md transition-all active:scale-[0.98]">
+                        <div class="zenshop-dynamic-widget w-full my-4" data-widget="plugin-widget" data-zenshop-widget="plugin-widget" data-plugin="paypal" data-widget-id="paypal_button_widget">
+                            <button type="button" data-gateway="paypal" class="w-full py-3.5 bg-[#FFC439] text-[#003087] font-black text-sm hover:bg-[#FFD15C] shadow-lg shadow-[#FFC439]/20 flex items-center justify-center gap-2 rounded-md transition-all active:scale-[0.98]">
                                 <i class="ti ti-brand-paypal text-xl"></i>
-                                Paga con PayPal
+                                <span>Paga con PayPal</span>
                             </button>
                         </div>
                     """,
