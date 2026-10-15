@@ -1,0 +1,156 @@
+<div class="zenshop-dynamic-widget w-full my-4 zenshop-paypal-single-wrapper" data-widget="plugin-widget" data-zenshop-widget="plugin-widget" data-plugin="paypal" data-widget-id="paypal_button_widget">
+    <div class="zenshop-paypal-btn-placeholder">
+        <button type="button" data-gateway="paypal" class="w-full py-3.5 bg-[#FFC439] text-[#003087] font-black text-sm hover:bg-[#FFD15C] shadow-lg shadow-[#FFC439]/20 flex items-center justify-center gap-2 rounded-md transition-all active:scale-[0.98] cursor-pointer">
+            <i class="ti ti-brand-paypal text-xl"></i>
+            <span>Paga con PayPal</span>
+        </button>
+    </div>
+    <div class="zenshop-paypal-sdk-container hidden my-2 w-full"></div>
+</div>
+<script>
+(function() {
+    function initPaypalButton() {
+        var wrappers = document.querySelectorAll('.zenshop-paypal-single-wrapper');
+        if (!wrappers.length) return;
+
+        fetch('/api/v1/plugins/paypal/config')
+            .then(function(res) { return res.json(); })
+            .then(function(cfg) {
+                if (!cfg || !cfg.is_configured || !cfg.client_id) {
+                    return; // Retain standard simulated button
+                }
+
+                function getAuthToken() {
+                    var match = document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/);
+                    return match ? match[1] : (localStorage.getItem('zenshop_customer_token') || '');
+                }
+
+                function getCart() {
+                    try {
+                        var raw = localStorage.getItem('zenshop_cart');
+                        return raw ? JSON.parse(raw) : [];
+                    } catch(e) { return []; }
+                }
+
+                function computeCartTotal() {
+                    var cart = getCart();
+                    return cart.reduce(function(acc, item) {
+                        return acc + (Number(item.price) || 0) * (Number(item.quantity) || 1);
+                    }, 0);
+                }
+
+                function loadSdk(cb) {
+                    if (window.paypal && window.paypal.Buttons) return cb(window.paypal);
+                    if (document.getElementById('zenshop-paypal-sdk-js')) {
+                        var interval = setInterval(function() {
+                            if (window.paypal && window.paypal.Buttons) {
+                                clearInterval(interval);
+                                cb(window.paypal);
+                            }
+                        }, 100);
+                        return;
+                    }
+                    var s = document.createElement('script');
+                    s.id = 'zenshop-paypal-sdk-js';
+                    s.src = 'https://www.paypal.com/sdk/js?client-id=' + encodeURIComponent(cfg.client_id) +
+                            '&currency=' + encodeURIComponent(cfg.currency || 'EUR') +
+                            '&components=buttons,messages&enable-funding=paylater';
+                    s.async = true;
+                    s.onload = function() { if (window.paypal) cb(window.paypal); };
+                    document.head.appendChild(s);
+                }
+
+                loadSdk(function(paypal) {
+                    wrappers.forEach(function(wrapper) {
+                        var placeholder = wrapper.querySelector('.zenshop-paypal-btn-placeholder');
+                        var container = wrapper.querySelector('.zenshop-paypal-sdk-container');
+                        if (!container || container.getAttribute('data-sdk-rendered')) return;
+
+                        container.innerHTML = '';
+                        container.classList.remove('hidden');
+                        if (placeholder) placeholder.classList.add('hidden');
+                        container.setAttribute('data-sdk-rendered', 'true');
+
+                        paypal.Buttons({
+                            fundingSource: paypal.FUNDING.PAYPAL,
+                            style: {
+                                layout: 'vertical',
+                                color: 'gold',
+                                shape: 'rect',
+                                label: 'paypal',
+                                height: 44
+                            },
+                            createOrder: function() {
+                                var token = getAuthToken();
+                                var total = computeCartTotal();
+                                if (total <= 0) total = 49.99;
+
+                                var headers = { 'Content-Type': 'application/json' };
+                                if (token) headers['Authorization'] = 'Bearer ' + token;
+
+                                return fetch('/api/v1/plugins/paypal/create-order', {
+                                    method: 'POST',
+                                    headers: headers,
+                                    body: JSON.stringify({
+                                        amount: total,
+                                        currency: cfg.currency || 'EUR',
+                                        is_pay_in_3: false
+                                    })
+                                }).then(function(r) {
+                                    return r.json().then(function(data) {
+                                        if (!r.ok) throw new Error(data.detail || 'Impossibile creare ordine PayPal');
+                                        return data.order_id;
+                                    });
+                                });
+                            },
+                            onApprove: function(data) {
+                                var token = getAuthToken();
+                                var cart = getCart();
+                                var items = cart.map(function(i) {
+                                    return { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
+                                });
+
+                                var headers = { 'Content-Type': 'application/json' };
+                                if (token) headers['Authorization'] = 'Bearer ' + token;
+
+                                return fetch('/api/v1/plugins/paypal/capture-order', {
+                                    method: 'POST',
+                                    headers: headers,
+                                    body: JSON.stringify({
+                                        paypal_order_id: data.orderID,
+                                        items: items,
+                                        is_pay_in_3: false
+                                    })
+                                }).then(function(r) {
+                                    return r.json().then(function(resData) {
+                                        if (!r.ok) throw new Error(resData.detail || 'Cattura pagamento PayPal fallita');
+                                        localStorage.removeItem('zenshop_cart');
+                                        window.dispatchEvent(new Event('zenshop:cart-updated'));
+                                        if (typeof showStorefrontToast === 'function') {
+                                            showStorefrontToast('Pagamento PayPal completato con successo! Ordine ' + resData.order_number, true);
+                                        }
+                                        setTimeout(function() { window.location.href = '/profile'; }, 1200);
+                                    });
+                                });
+                            },
+                            onError: function(err) {
+                                if (typeof showStorefrontToast === 'function') {
+                                    showStorefrontToast('Errore durante il pagamento PayPal: ' + (err.message || 'Operazione annullata'), false);
+                                }
+                            }
+                        }).render(container);
+                    });
+                });
+            })
+            .catch(function(err) {
+                console.warn('Controllo configurazione PayPal completato con fallback.', err);
+            });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initPaypalButton);
+    } else {
+        initPaypalButton();
+    }
+})();
+</script>

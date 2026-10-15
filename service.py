@@ -1,0 +1,246 @@
+"""PayPal REST API Client supporting Sandbox and Production environments.
+
+Handles OAuth2 authentication, Order creation, Capture, and Refunds
+following PayPal v2 Checkout REST API standards.
+"""
+
+import base64
+import time
+from typing import Dict, Any, Optional
+import httpx
+
+
+SANDBOX_BASE_URL = "https://api-m.sandbox.paypal.com"
+PRODUCTION_BASE_URL = "https://api-m.paypal.com"
+
+
+class PayPalAPIError(Exception):
+    """Exception raised when a PayPal API request fails."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None, details: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.details = details or {}
+
+
+class PayPalClient:
+    """HTTP client for PayPal v2 REST APIs with token caching and environment switching."""
+
+    def __init__(self, client_id: str, secret_key: str, environment: str = "sandbox"):
+        self.client_id = (client_id or "").strip()
+        self.secret_key = (secret_key or "").strip()
+        self.environment = (environment or "sandbox").strip().lower()
+
+        self._cached_token: Optional[str] = None
+        self._token_expires_at: float = 0.0
+
+    @property
+    def is_configured(self) -> bool:
+        """Return True if both client_id and secret_key are configured."""
+        return bool(self.client_id and self.secret_key)
+
+    @property
+    def base_url(self) -> str:
+        """Select appropriate PayPal base URL depending on configured environment."""
+        if self.environment == "production":
+            return PRODUCTION_BASE_URL
+        return SANDBOX_BASE_URL
+
+    def _get_auth_header(self) -> str:
+        """Build Basic authentication header from client_id and secret_key."""
+        credentials = f"{self.client_id}:{self.secret_key}"
+        encoded = base64.b64encode(credentials.encode("utf-8")).decode("utf-8")
+        return f"Basic {encoded}"
+
+    def get_access_token(self, force_refresh: bool = False) -> str:
+        """Obtain or return cached OAuth 2.0 access token."""
+        if not self.is_configured:
+            raise PayPalAPIError("PayPal Client ID e Secret Key non sono configurati.")
+
+        now = time.time()
+        if not force_refresh and self._cached_token and now < self._token_expires_at - 60:
+            return self._cached_token
+
+        url = f"{self.base_url}/v1/oauth2/token"
+        headers = {
+            "Authorization": self._get_auth_header(),
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        data = {"grant_type": "client_credentials"}
+
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(url, headers=headers, data=data)
+        except Exception as exc:
+            raise PayPalAPIError(f"Errore di rete durante la richiesta del token PayPal: {exc}")
+
+        if res.status_code != 200:
+            raise PayPalAPIError(
+                f"Autenticazione PayPal fallita (HTTP {res.status_code}): {res.text}",
+                status_code=res.status_code,
+                details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
+            )
+
+        json_data = res.json()
+        token = json_data.get("access_token")
+        expires_in = int(json_data.get("expires_in", 3600))
+
+        if not token:
+            raise PayPalAPIError("Risposta PayPal priva di access_token valido.")
+
+        self._cached_token = token
+        self._token_expires_at = now + expires_in
+        return token
+
+    def create_order(
+        self,
+        amount: float,
+        currency: str = "EUR",
+        reference_id: Optional[str] = None,
+        return_url: Optional[str] = None,
+        cancel_url: Optional[str] = None,
+        is_pay_in_3: bool = False,
+    ) -> Dict[str, Any]:
+        """Create a PayPal v2 order for checkout.
+
+        Supports standard single payments and Pay in 3 installments (paylater).
+        """
+        token = self.get_access_token()
+        url = f"{self.base_url}/v2/checkout/orders"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        }
+
+        formatted_amount = f"{max(0.01, float(amount)):.2f}"
+        ref = reference_id or f"ORD-{int(time.time() * 1000)}"
+
+        payload: Dict[str, Any] = {
+            "intent": "CAPTURE",
+            "purchase_units": [
+                {
+                    "reference_id": ref,
+                    "amount": {
+                        "currency_code": currency.upper(),
+                        "value": formatted_amount,
+                    },
+                    "description": f"Ordine ZenShop #{ref}",
+                }
+            ],
+            "application_context": {
+                "brand_name": "ZenShop",
+                "landing_page": "LOGIN",
+                "user_action": "PAY_NOW",
+                "return_url": return_url or "https://example.com/checkout/success",
+                "cancel_url": cancel_url or "https://example.com/checkout/cancel",
+            },
+        }
+
+        # If Pay in 3 / Pay Later is requested, hint PayPal to present paylater funding source
+        if is_pay_in_3:
+            payload["payment_source"] = {
+                "paypal": {
+                    "experience_context": {
+                        "payment_method_preference": "IMMEDIATE_PAYMENT_REQUIRED",
+                        "brand_name": "ZenShop",
+                        "locale": "it-IT",
+                        "landing_page": "LOGIN",
+                        "user_action": "PAY_NOW",
+                        "return_url": return_url or "https://example.com/checkout/success",
+                        "cancel_url": cancel_url or "https://example.com/checkout/cancel",
+                    }
+                }
+            }
+
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(url, headers=headers, json=payload)
+        except Exception as exc:
+            raise PayPalAPIError(f"Errore di rete durante la creazione dell'ordine PayPal: {exc}")
+
+        if res.status_code not in (200, 201):
+            raise PayPalAPIError(
+                f"Creazione ordine PayPal fallita (HTTP {res.status_code}): {res.text}",
+                status_code=res.status_code,
+                details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
+            )
+
+        return res.json()
+
+    def capture_order(self, paypal_order_id: str) -> Dict[str, Any]:
+        """Capture payment for an approved PayPal order."""
+        token = self.get_access_token()
+        url = f"{self.base_url}/v2/checkout/orders/{paypal_order_id}/capture"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        }
+
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(url, headers=headers, json={})
+        except Exception as exc:
+            raise PayPalAPIError(f"Errore di rete durante la cattura dell'ordine PayPal: {exc}")
+
+        if res.status_code not in (200, 201):
+            raise PayPalAPIError(
+                f"Cattura ordine PayPal fallita (HTTP {res.status_code}): {res.text}",
+                status_code=res.status_code,
+                details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
+            )
+
+        return res.json()
+
+    def get_order_details(self, paypal_order_id: str) -> Dict[str, Any]:
+        """Retrieve details of an existing PayPal order."""
+        token = self.get_access_token()
+        url = f"{self.base_url}/v2/checkout/orders/{paypal_order_id}"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.get(url, headers=headers)
+        except Exception as exc:
+            raise PayPalAPIError(f"Errore di rete durante il recupero dell'ordine PayPal: {exc}")
+
+        if res.status_code != 200:
+            raise PayPalAPIError(
+                f"Recupero ordine PayPal fallito (HTTP {res.status_code}): {res.text}",
+                status_code=res.status_code,
+            )
+
+        return res.json()
+
+    def refund_capture(self, capture_id: str, amount: Optional[float] = None, currency: str = "EUR") -> Dict[str, Any]:
+        """Refund a captured payment transaction."""
+        token = self.get_access_token()
+        url = f"{self.base_url}/v2/payments/captures/{capture_id}/refund"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        payload: Dict[str, Any] = {}
+        if amount is not None and amount > 0:
+            payload["amount"] = {
+                "value": f"{amount:.2f}",
+                "currency_code": currency.upper(),
+            }
+
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(url, headers=headers, json=payload)
+        except Exception as exc:
+            raise PayPalAPIError(f"Errore di rete durante il rimborso PayPal: {exc}")
+
+        if res.status_code not in (200, 201):
+            raise PayPalAPIError(
+                f"Rimborso PayPal fallito (HTTP {res.status_code}): {res.text}",
+                status_code=res.status_code,
+            )
+
+        return res.json()

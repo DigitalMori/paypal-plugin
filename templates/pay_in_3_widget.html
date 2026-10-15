@@ -1,0 +1,322 @@
+<div class="zenshop-dynamic-widget w-full my-3 zenshop-paypal-pay-in-3" data-widget="plugin-widget" data-zenshop-widget="plugin-widget" data-plugin="paypal" data-widget-id="paypal_pay_in_3_widget">
+    <div class="p-4 rounded-xl border border-sky-500/25 bg-slate-900/95 shadow-md flex flex-col gap-2.5 transition-all hover:border-sky-500/40">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-2.5">
+                <span class="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#003087] text-white shadow-sm shrink-0">
+                    <i class="ti ti-brand-paypal text-lg"></i>
+                </span>
+                <div class="flex flex-col">
+                    <span class="font-bold text-xs sm:text-sm tracking-tight text-white zenshop-pay3-headline">
+                        Paga in 3 rate da <span class="zenshop-pay3-amount font-extrabold text-sky-400">€ 16,66</span>/mese
+                    </span>
+                    <span class="text-[11px] text-slate-400 zenshop-pay3-subtext">Senza interessi (TAEG 0%) • Nessun costo aggiuntivo</span>
+                </div>
+            </div>
+            <span class="text-[10px] uppercase font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                3 Rate Zero Interessi
+            </span>
+        </div>
+        <!-- Official PayPal Pay Later message container (hydrated when SDK active) -->
+        <div class="zenshop-paypal-sdk-message hidden py-1"></div>
+        <div class="flex items-center justify-between text-xs text-slate-400 border-t border-white/10 pt-2">
+            <span class="zenshop-pay3-eligibility text-[11px] text-slate-400">Per ordini idonei da 30 € a 2.000 €</span>
+            <button type="button" class="zenshop-pay3-info-btn text-sky-400 hover:text-sky-300 underline font-medium cursor-pointer inline-flex items-center gap-1 transition-colors bg-transparent border-0 p-0" data-action="paypal-pay3-info">
+                <span>Maggiori info</span>
+                <i class="ti ti-info-circle text-xs"></i>
+            </button>
+        </div>
+        <div class="zenshop-pay3-warning hidden text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5 items-center gap-2">
+            <i class="ti ti-alert-triangle shrink-0 text-base"></i>
+            <span>Paga in 3 rate è disponibile per ordini compresi tra 30 € e 2.000 €.</span>
+        </div>
+        <!-- Real PayPal Pay Later action button container -->
+        <div class="zenshop-pay3-button-container hidden pt-2 border-t border-white/5"></div>
+    </div>
+</div>
+<script>
+(function() {
+    function initPaypalPay3Widgets() {
+        var widgets = document.querySelectorAll('[data-widget-id="paypal_pay_in_3_widget"]');
+        if (!widgets.length) return;
+
+        function getAuthToken() {
+            var match = document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/);
+            return match ? match[1] : (localStorage.getItem('zenshop_customer_token') || '');
+        }
+
+        function getCart() {
+            try {
+                var raw = localStorage.getItem('zenshop_cart');
+                return raw ? JSON.parse(raw) : [];
+            } catch(e) { return []; }
+        }
+
+        function detectCurrentAmount() {
+            var priceWidget = document.querySelector('[data-widget="product-price"], [data-zenshop-widget="product-price"]');
+            if (priceWidget && priceWidget.textContent) {
+                var cleaned = priceWidget.textContent.replace(/[^0-9.,]/g, '').replace(',', '.');
+                var parsed = parseFloat(cleaned);
+                if (!isNaN(parsed) && parsed > 0) {
+                    var s = priceWidget.textContent.includes('$') ? '$' : (priceWidget.textContent.includes('£') ? '£' : '€');
+                    return { amount: parsed, symbol: s, isProductPage: true };
+                }
+            }
+            try {
+                var cart = getCart();
+                if (Array.isArray(cart) && cart.length > 0) {
+                    var total = cart.reduce(function(sum, item) {
+                        return sum + (Number(item.price) || 0) * (Number(item.quantity) || 1);
+                    }, 0);
+                    if (total > 0) return { amount: total, symbol: '€', isProductPage: false };
+                }
+            } catch (e) {}
+
+            return { amount: 49.99, symbol: '€', isProductPage: false };
+        }
+
+        var data = detectCurrentAmount();
+        var amount = data.amount;
+        var symbol = data.symbol;
+        var isEligible = amount >= 30.0 && amount <= 2000.0;
+        var installment = (amount / 3).toFixed(2);
+
+        widgets.forEach(function(widget) {
+            var amountEl = widget.querySelector('.zenshop-pay3-amount');
+            var warningEl = widget.querySelector('.zenshop-pay3-warning');
+            var headlineEl = widget.querySelector('.zenshop-pay3-headline');
+
+            if (amountEl) {
+                amountEl.textContent = symbol + ' ' + installment;
+            }
+
+            if (warningEl) {
+                if (!isEligible) {
+                    warningEl.classList.remove('hidden');
+                    warningEl.classList.add('flex');
+                    if (headlineEl) headlineEl.style.opacity = '0.7';
+                } else {
+                    warningEl.classList.add('hidden');
+                    warningEl.classList.remove('flex');
+                    if (headlineEl) headlineEl.style.opacity = '1';
+                }
+            }
+
+            var infoBtn = widget.querySelector('[data-action="paypal-pay3-info"]');
+            if (infoBtn && !infoBtn.getAttribute('data-pay3-bound')) {
+                infoBtn.setAttribute('data-pay3-bound', 'true');
+                infoBtn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openPay3Modal(amount, installment, symbol);
+                });
+            }
+        });
+
+        // SDK Integration: Check if PayPal is configured with real credentials
+        fetch('/api/v1/plugins/paypal/config')
+            .then(function(res) { return res.json(); })
+            .then(function(cfg) {
+                if (!cfg || !cfg.is_configured || !cfg.client_id) return;
+
+                function loadSdk(cb) {
+                    if (window.paypal && window.paypal.Buttons) return cb(window.paypal);
+                    if (document.getElementById('zenshop-paypal-sdk-js')) {
+                        var interval = setInterval(function() {
+                            if (window.paypal && window.paypal.Buttons) {
+                                clearInterval(interval);
+                                cb(window.paypal);
+                            }
+                        }, 100);
+                        return;
+                    }
+                    var s = document.createElement('script');
+                    s.id = 'zenshop-paypal-sdk-js';
+                    s.src = 'https://www.paypal.com/sdk/js?client-id=' + encodeURIComponent(cfg.client_id) +
+                            '&currency=' + encodeURIComponent(cfg.currency || 'EUR') +
+                            '&components=buttons,messages&enable-funding=paylater';
+                    s.async = true;
+                    s.onload = function() { if (window.paypal) cb(window.paypal); };
+                    document.head.appendChild(s);
+                }
+
+                loadSdk(function(paypal) {
+                    widgets.forEach(function(widget) {
+                        // 1. Official Pay Later Message
+                        var msgContainer = widget.querySelector('.zenshop-paypal-sdk-message');
+                        if (msgContainer && !msgContainer.getAttribute('data-sdk-rendered')) {
+                            msgContainer.setAttribute('data-sdk-rendered', 'true');
+                            msgContainer.classList.remove('hidden');
+                            msgContainer.innerHTML = '<div data-pp-message data-pp-amount="' + amount.toFixed(2) + '" data-pp-placement="' + (data.isProductPage ? 'product' : 'cart') + '"></div>';
+                        }
+
+                        // 2. Real Pay in 3 Action Button (checkout context or explicit button container)
+                        var btnContainer = widget.querySelector('.zenshop-pay3-button-container');
+                        if (btnContainer && isEligible && !btnContainer.getAttribute('data-btn-rendered') && (window.location.pathname.indexOf('checkout') !== -1 || window.location.pathname.indexOf('cart') !== -1)) {
+                            btnContainer.setAttribute('data-btn-rendered', 'true');
+                            btnContainer.classList.remove('hidden');
+
+                            paypal.Buttons({
+                                fundingSource: paypal.FUNDING.PAYLATER,
+                                style: {
+                                    layout: 'vertical',
+                                    color: 'blue',
+                                    shape: 'rect',
+                                    label: 'paylater',
+                                    height: 40
+                                },
+                                createOrder: function() {
+                                    var token = getAuthToken();
+                                    var headers = { 'Content-Type': 'application/json' };
+                                    if (token) headers['Authorization'] = 'Bearer ' + token;
+
+                                    return fetch('/api/v1/plugins/paypal/create-order', {
+                                        method: 'POST',
+                                        headers: headers,
+                                        body: JSON.stringify({
+                                            amount: amount,
+                                            currency: cfg.currency || 'EUR',
+                                            is_pay_in_3: true
+                                        })
+                                    }).then(function(r) {
+                                        return r.json().then(function(resData) {
+                                            if (!r.ok) throw new Error(resData.detail || 'Impossibile avviare il piano a 3 rate PayPal');
+                                            return resData.order_id;
+                                        });
+                                    });
+                                },
+                                onApprove: function(data) {
+                                    var token = getAuthToken();
+                                    var cart = getCart();
+                                    var items = cart.map(function(i) {
+                                        return { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
+                                    });
+
+                                    var headers = { 'Content-Type': 'application/json' };
+                                    if (token) headers['Authorization'] = 'Bearer ' + token;
+
+                                    return fetch('/api/v1/plugins/paypal/capture-order', {
+                                        method: 'POST',
+                                        headers: headers,
+                                        body: JSON.stringify({
+                                            paypal_order_id: data.orderID,
+                                            items: items,
+                                            is_pay_in_3: true
+                                        })
+                                    }).then(function(r) {
+                                        return r.json().then(function(orderData) {
+                                            if (!r.ok) throw new Error(orderData.detail || 'Cattura piano a rate fallita');
+                                            localStorage.removeItem('zenshop_cart');
+                                            window.dispatchEvent(new Event('zenshop:cart-updated'));
+                                            if (typeof showStorefrontToast === 'function') {
+                                                showStorefrontToast('Pagamento a 3 rate confermato! Ordine ' + orderData.order_number, true);
+                                            }
+                                            setTimeout(function() { window.location.href = '/profile'; }, 1200);
+                                        });
+                                    });
+                                },
+                                onError: function(err) {
+                                    if (typeof showStorefrontToast === 'function') {
+                                        showStorefrontToast('Errore durante la rateizzazione PayPal: ' + (err.message || 'Operazione annullata'), false);
+                                    }
+                                }
+                            }).render(btnContainer);
+                        }
+                    });
+                });
+            })
+            .catch(function(err) {
+                console.warn('Configurazione PayPal caricata con fallback.', err);
+            });
+    }
+
+    function openPay3Modal(amount, installment, symbol) {
+        var modal = document.getElementById('zenshop-paypal-pay3-modal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'zenshop-paypal-pay3-modal';
+            modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm transition-opacity';
+            modal.innerHTML = `
+                <div class="relative w-full max-w-lg bg-slate-900 border border-sky-500/30 rounded-2xl p-6 shadow-2xl text-left overflow-hidden">
+                    <div class="flex items-center justify-between pb-4 border-b border-white/10">
+                        <div class="flex items-center gap-2.5">
+                            <span class="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#003087] text-white">
+                                <i class="ti ti-brand-paypal text-lg"></i>
+                            </span>
+                            <div>
+                                <h3 class="text-base font-bold text-white tracking-tight">Paga in 3 rate con PayPal</h3>
+                                <p class="text-xs text-sky-400 font-medium">Senza interessi né costi di gestione (TAEG 0%)</p>
+                            </div>
+                        </div>
+                        <button type="button" class="zenshop-pay3-modal-close text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors cursor-pointer bg-transparent border-0">
+                            <i class="ti ti-x text-xl"></i>
+                        </button>
+                    </div>
+                    <div class="py-5 space-y-4 text-xs text-slate-300">
+                        <p class="leading-relaxed">
+                            Acquista subito e dividi l'importo del tuo ordine in 3 rate mensili uguali, addebitate direttamente sul tuo conto PayPal o sulla carta collegata.
+                        </p>
+                        <div class="bg-slate-950/60 border border-white/10 rounded-xl p-4 space-y-3">
+                            <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Piano di rateizzazione stimato:</div>
+                            <div class="flex items-center justify-between text-xs">
+                                <span class="flex items-center gap-2 text-white font-medium">
+                                    <i class="ti ti-circle-number-1 text-sky-400 text-base"></i> 1ª rata (oggi all'ordine):
+                                </span>
+                                <span class="font-bold text-sky-400 zenshop-modal-inst-1">${symbol} ${installment}</span>
+                            </div>
+                            <div class="flex items-center justify-between text-xs">
+                                <span class="flex items-center gap-2 text-white font-medium">
+                                    <i class="ti ti-circle-number-2 text-sky-400 text-base"></i> 2ª rata (tra 1 mese):
+                                </span>
+                                <span class="font-bold text-sky-400 zenshop-modal-inst-2">${symbol} ${installment}</span>
+                            </div>
+                            <div class="flex items-center justify-between text-xs">
+                                <span class="flex items-center gap-2 text-white font-medium">
+                                    <i class="ti ti-circle-number-3 text-sky-400 text-base"></i> 3ª rata (tra 2 mesi):
+                                </span>
+                                <span class="font-bold text-sky-400 zenshop-modal-inst-3">${symbol} ${installment}</span>
+                            </div>
+                        </div>
+                        <div class="p-3 bg-sky-500/10 border border-sky-500/20 rounded-xl space-y-1 text-[11px] text-sky-300">
+                            <div class="font-bold flex items-center gap-1.5"><i class="ti ti-shield-check"></i> Condizioni di idoneità:</div>
+                            <p class="text-slate-400">Disponibile per ordini idonei tra 30 € e 2.000 €. Soggetto ad approvazione del credito da parte di PayPal. Valido per maggiorenni titolari di un conto PayPal personale registrato.</p>
+                        </div>
+                    </div>
+                    <div class="pt-3 border-t border-white/10 flex justify-end">
+                        <button type="button" class="zenshop-pay3-modal-close px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs rounded-xl transition-all cursor-pointer">
+                            Ho capito
+                        </button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+
+            modal.querySelectorAll('.zenshop-pay3-modal-close').forEach(function(b) {
+                b.addEventListener('click', function() { modal.classList.add('hidden'); });
+            });
+            modal.addEventListener('click', function(e) {
+                if (e.target === modal) modal.classList.add('hidden');
+            });
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
+                    modal.classList.add('hidden');
+                }
+            });
+        } else {
+            var inst1 = modal.querySelector('.zenshop-modal-inst-1');
+            var inst2 = modal.querySelector('.zenshop-modal-inst-2');
+            var inst3 = modal.querySelector('.zenshop-modal-inst-3');
+            if (inst1) inst1.textContent = symbol + ' ' + installment;
+            if (inst2) inst2.textContent = symbol + ' ' + installment;
+            if (inst3) inst3.textContent = symbol + ' ' + installment;
+            modal.classList.remove('hidden');
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initPaypalPay3Widgets);
+    } else {
+        initPaypalPay3Widgets();
+    }
+    window.addEventListener('zenshop:cart-updated', initPaypalPay3Widgets);
+})();
+</script>
