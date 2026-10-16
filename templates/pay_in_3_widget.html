@@ -31,6 +31,13 @@
         </div>
         <!-- Real PayPal Pay Later action button container -->
         <div class="zenshop-pay3-button-container hidden pt-2 border-t border-white/5"></div>
+        <!-- Direct Pay in 3 action button -->
+        <div class="zenshop-pay3-action-wrap pt-2 border-t border-white/10">
+            <button type="button" data-action="paypal-pay3-checkout" class="w-full py-3 bg-[#003087] hover:bg-[#002266] text-white font-extrabold text-xs rounded-xl shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer">
+                <i class="ti ti-brand-paypal text-base"></i>
+                <span>Paga in 3 rate da <span class="zenshop-pay3-btn-amount font-black">€ 16,66</span> con PayPal</span>
+            </button>
+        </div>
     </div>
 </div>
 <script>
@@ -82,11 +89,16 @@
 
         widgets.forEach(function(widget) {
             var amountEl = widget.querySelector('.zenshop-pay3-amount');
+            var btnAmountEl = widget.querySelector('.zenshop-pay3-btn-amount');
             var warningEl = widget.querySelector('.zenshop-pay3-warning');
             var headlineEl = widget.querySelector('.zenshop-pay3-headline');
+            var checkoutBtn = widget.querySelector('[data-action="paypal-pay3-checkout"]');
 
             if (amountEl) {
                 amountEl.textContent = symbol + ' ' + installment;
+            }
+            if (btnAmountEl) {
+                btnAmountEl.textContent = symbol + ' ' + installment;
             }
 
             if (warningEl) {
@@ -94,10 +106,18 @@
                     warningEl.classList.remove('hidden');
                     warningEl.classList.add('flex');
                     if (headlineEl) headlineEl.style.opacity = '0.7';
+                    if (checkoutBtn) {
+                        checkoutBtn.disabled = true;
+                        checkoutBtn.classList.add('opacity-50', 'pointer-events-none');
+                    }
                 } else {
                     warningEl.classList.add('hidden');
                     warningEl.classList.remove('flex');
                     if (headlineEl) headlineEl.style.opacity = '1';
+                    if (checkoutBtn) {
+                        checkoutBtn.disabled = false;
+                        checkoutBtn.classList.remove('opacity-50', 'pointer-events-none');
+                    }
                 }
             }
 
@@ -108,6 +128,74 @@
                     e.preventDefault();
                     e.stopPropagation();
                     openPay3Modal(amount, installment, symbol);
+                });
+            }
+
+            if (checkoutBtn && !checkoutBtn.getAttribute('data-pay3-action-bound')) {
+                checkoutBtn.setAttribute('data-pay3-action-bound', 'true');
+                checkoutBtn.addEventListener('click', async function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+
+                    // If on checkout page, delegate to checkout form or standard PayPal trigger
+                    var ppGatewayBtn = document.querySelector('button[data-gateway="paypal"]');
+                    if (ppGatewayBtn && window.location.pathname.indexOf('checkout') !== -1) {
+                        ppGatewayBtn.click();
+                        return;
+                    }
+
+                    var token = getAuthToken();
+                    var headers = { 'Content-Type': 'application/json' };
+                    if (token) headers['Authorization'] = 'Bearer ' + token;
+                    if (typeof showStorefrontToast === 'function') {
+                        showStorefrontToast('Avvio pagamento in 3 rate con PayPal...', true);
+                    }
+
+                    try {
+                        var res = await fetch('/api/v1/plugins/paypal/create-order', {
+                            method: 'POST',
+                            headers: headers,
+                            body: JSON.stringify({
+                                amount: amount,
+                                currency: 'EUR',
+                                is_pay_in_3: true,
+                                return_url: window.location.origin + '/checkout?paypal_return=1',
+                                cancel_url: window.location.origin + '/checkout'
+                            })
+                        });
+                        var orderData = await res.json();
+                        var approveUrl = orderData.approve_url || (orderData.links && orderData.links.find(function(l) { return l.rel === 'approve'; }))?.href;
+                        if (approveUrl) {
+                            window.location.href = approveUrl;
+                        } else if (orderData.is_simulated) {
+                            var cart = getCart();
+                            var items = cart.map(function(i) { return { product_id: Number(i.id), quantity: Number(i.quantity) || 1 }; });
+                            var capRes = await fetch('/api/v1/plugins/paypal/capture-order', {
+                                method: 'POST',
+                                headers: headers,
+                                body: JSON.stringify({
+                                    paypal_order_id: orderData.order_id,
+                                    items: items,
+                                    is_pay_in_3: true
+                                })
+                            });
+                            var capData = await capRes.json();
+                            if (capRes.ok) {
+                                localStorage.removeItem('zenshop_cart');
+                                window.dispatchEvent(new Event('zenshop:cart-updated'));
+                                if (typeof showStorefrontToast === 'function') {
+                                    showStorefrontToast('PayPal: Pagamento in 3 rate confermato! Ordine ' + capData.order_number, true);
+                                }
+                                setTimeout(function() { window.location.href = '/profile'; }, 1200);
+                            }
+                        } else {
+                            throw new Error(orderData.detail || 'Impossibile avviare il pagamento PayPal.');
+                        }
+                    } catch(err) {
+                        if (typeof showStorefrontToast === 'function') {
+                            showStorefrontToast(err.message || 'Errore durante la connessione con PayPal.', false);
+                        }
+                    }
                 });
             }
         });
