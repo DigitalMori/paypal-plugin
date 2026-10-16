@@ -119,6 +119,16 @@ class PayPalPlugin(BasePlugin):
             }
         ]
 
+    def get_storefront_scripts(self) -> List[str]:
+        """Hook return callback script for PayPal checkout into storefront."""
+        return ["paypal/templates/checkout_return.jinja2"]
+
+    def get_storefront_hooks(self) -> Dict[str, List[str]]:
+        """Hook into storefront extension points."""
+        return {
+            "storefront_scripts": ["paypal/templates/checkout_return.jinja2"],
+        }
+
     def on_enable(self, session: Session) -> None:
         """Register PayPal payment gateway adapter upon plugin enable."""
         gateway = PayPalPaymentGateway(client_factory=lambda: self._create_paypal_client(session=session))

@@ -42,6 +42,8 @@ class CreatePayPalOrderRequest(BaseModel):
     currency: Optional[str] = "EUR"
     reference_id: Optional[str] = None
     is_pay_in_3: bool = Field(default=False, description="Flag indicating 3-installment payment option")
+    return_url: Optional[str] = None
+    cancel_url: Optional[str] = None
 
 
 class CapturePayPalOrderRequest(BaseModel):
@@ -98,14 +100,23 @@ def create_paypal_order(
             amount=payload.amount,
             currency=payload.currency or "EUR",
             reference_id=payload.reference_id,
+            return_url=payload.return_url,
+            cancel_url=payload.cancel_url,
             is_pay_in_3=payload.is_pay_in_3,
         )
+        approve_url = None
+        for link in order_data.get("links", []):
+            if link.get("rel") == "approve":
+                approve_url = link.get("href")
+                break
+
         return {
             "order_id": order_data.get("id"),
             "status": order_data.get("status", "CREATED"),
             "is_simulated": False,
             "environment": client.environment,
             "links": order_data.get("links", []),
+            "approve_url": approve_url,
         }
     except PayPalAPIError as exc:
         raise HTTPException(

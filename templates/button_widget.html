@@ -16,10 +16,6 @@
         fetch('/api/v1/plugins/paypal/config')
             .then(function(res) { return res.json(); })
             .then(function(cfg) {
-                if (!cfg || !cfg.is_configured || !cfg.client_id) {
-                    return; // Retain standard simulated button
-                }
-
                 function getAuthToken() {
                     var match = document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/);
                     return match ? match[1] : (localStorage.getItem('zenshop_customer_token') || '');
@@ -37,6 +33,53 @@
                     return cart.reduce(function(acc, item) {
                         return acc + (Number(item.price) || 0) * (Number(item.quantity) || 1);
                     }, 0);
+                }
+
+                // Bind click fallback to redirect directly to PayPal checkout
+                wrappers.forEach(function(wrapper) {
+                    var btn = wrapper.querySelector('.zenshop-paypal-btn-placeholder button');
+                    if (btn && !btn.getAttribute('data-paypal-redirect-bound')) {
+                        btn.setAttribute('data-paypal-redirect-bound', 'true');
+                        btn.addEventListener('click', async function(e) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            var token = getAuthToken();
+                            var total = computeCartTotal();
+                            if (total <= 0) total = 49.99;
+                            var headers = { 'Content-Type': 'application/json' };
+                            if (token) headers['Authorization'] = 'Bearer ' + token;
+                            if (typeof showStorefrontToast === 'function') {
+                                showStorefrontToast('Reindirizzamento alla pagina di pagamento PayPal...', true);
+                            }
+                            try {
+                                var r = await fetch('/api/v1/plugins/paypal/create-order', {
+                                    method: 'POST',
+                                    headers: headers,
+                                    body: JSON.stringify({
+                                        amount: total,
+                                        currency: (cfg && cfg.currency) || 'EUR',
+                                        return_url: window.location.origin + '/checkout?paypal_return=1',
+                                        cancel_url: window.location.origin + '/checkout'
+                                    })
+                                });
+                                var d = await r.json();
+                                var approveUrl = d.approve_url || (d.links && d.links.find(function(l) { return l.rel === 'approve'; }))?.href;
+                                if (approveUrl) {
+                                    window.location.href = approveUrl;
+                                } else {
+                                    throw new Error(d.detail || 'Impossibile creare sessione di pagamento PayPal.');
+                                }
+                            } catch(err) {
+                                if (typeof showStorefrontToast === 'function') {
+                                    showStorefrontToast(err.message || 'Errore durante la connessione con PayPal.', false);
+                                }
+                            }
+                        });
+                    }
+                });
+
+                if (!cfg || !cfg.is_configured || !cfg.client_id) {
+                    return; // Retain standard simulated button
                 }
 
                 function loadSdk(cb) {

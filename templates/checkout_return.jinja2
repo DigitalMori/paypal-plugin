@@ -1,0 +1,63 @@
+                // Handle return callback from PayPal checkout approval
+                (async function checkPayPalCheckoutReturn() {
+                    const params = new URLSearchParams(window.location.search);
+                    const token = params.get('token');
+                    const isPaypalReturn = params.get('paypal_return') || params.get('PayerID');
+                    if (!token || !isPaypalReturn) return;
+
+                    window.history.replaceState({}, document.title, window.location.pathname);
+                    if (typeof showStorefrontToast === 'function') {
+                        showStorefrontToast({{ _('Conferma del pagamento PayPal in corso...') | tojson }}, true);
+                    }
+
+                    const customerToken = localStorage.getItem('zenshop_customer_token') || (document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/) || [])[1];
+                    const headers = { 'Content-Type': 'application/json' };
+                    if (customerToken) {
+                        headers['Authorization'] = `Bearer ${customerToken}`;
+                    }
+
+                    const pendingRaw = localStorage.getItem('zenshop_pending_paypal_shipping');
+                    const pending = pendingRaw ? JSON.parse(pendingRaw) : {};
+                    const cart = (function() {
+                        try { return JSON.parse(localStorage.getItem('zenshop_cart')) || []; } catch(e) { return []; }
+                    })();
+                    const items = cart.map(item => ({ product_id: Number(item.id), quantity: Number(item.quantity) || 1 }));
+
+                    try {
+                        const captureRes = await fetch('/api/v1/plugins/paypal/capture-order', {
+                            method: 'POST',
+                            headers: headers,
+                            credentials: 'same-origin',
+                            body: JSON.stringify({
+                                paypal_order_id: token,
+                                items: items,
+                                shipping_address: pending.shipping_address,
+                                shipping_city: pending.shipping_city,
+                                shipping_postal_code: pending.shipping_postal_code,
+                                shipping_name: pending.shipping_name,
+                                shipping_phone: pending.shipping_phone,
+                                shipping_email: pending.shipping_email,
+                                discount_codes: pending.discount_codes,
+                            })
+                        });
+
+                        const captureData = await captureRes.json();
+                        if (!captureRes.ok) {
+                            throw new Error(captureData.detail || {{ _('Errore durante la conferma del pagamento PayPal.') | tojson }});
+                        }
+
+                        localStorage.removeItem('zenshop_cart');
+                        localStorage.removeItem('zenshop_discount_codes');
+                        localStorage.removeItem('zenshop_pending_paypal_shipping');
+                        window.dispatchEvent(new Event('zenshop:cart-updated'));
+
+                        if (typeof showStorefrontToast === 'function') {
+                            showStorefrontToast(`PayPal: {{ _('Ordine') | tojson }} ${captureData.order_number} {{ _('pagato e confermato con successo!') | tojson }}`, true);
+                        }
+                        setTimeout(() => { window.location.href = '/profile'; }, 1500);
+                    } catch (err) {
+                        if (typeof showStorefrontToast === 'function') {
+                            showStorefrontToast(err.message || {{ _('Cattura del pagamento PayPal non riuscita.') | tojson }}, false);
+                        }
+                    }
+                })();
