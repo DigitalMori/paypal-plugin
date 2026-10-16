@@ -31,8 +31,8 @@
         </div>
         <!-- Real PayPal Pay Later action button container -->
         <div class="zenshop-pay3-button-container hidden pt-2 border-t border-white/5"></div>
-        <!-- Direct Pay in 3 action button -->
-        <div class="zenshop-pay3-action-wrap pt-2 border-t border-white/10">
+        <!-- Direct Pay in 3 action button (fallback only) -->
+        <div class="zenshop-pay3-action-wrap hidden pt-2 border-t border-white/10">
             <button type="button" data-action="paypal-pay3-checkout" class="w-full py-3 bg-[#003087] hover:bg-[#002266] text-white font-extrabold text-xs rounded-xl shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer">
                 <i class="ti ti-brand-paypal text-base"></i>
                 <span>Paga in 3 rate da <span class="zenshop-pay3-btn-amount font-black">€ 16,66</span> con PayPal</span>
@@ -204,7 +204,13 @@
         fetch('/api/v1/plugins/paypal/config')
             .then(function(res) { return res.json(); })
             .then(function(cfg) {
-                if (!cfg || !cfg.is_configured || !cfg.client_id) return;
+                if (!cfg || !cfg.is_configured || !cfg.client_id) {
+                    widgets.forEach(function(widget) {
+                        var actionWrap = widget.querySelector('.zenshop-pay3-action-wrap');
+                        if (actionWrap) actionWrap.classList.remove('hidden');
+                    });
+                    return;
+                }
 
                 function loadSdk(cb) {
                     if (window.paypal && window.paypal.Buttons) return cb(window.paypal);
@@ -243,71 +249,87 @@
                             btnContainer.setAttribute('data-btn-rendered', 'true');
                             btnContainer.classList.remove('hidden');
 
-                            paypal.Buttons({
-                                fundingSource: paypal.FUNDING.PAYLATER,
-                                style: {
-                                    layout: 'vertical',
-                                    color: 'blue',
-                                    shape: 'rect',
-                                    label: 'paylater',
-                                    height: 40
-                                },
-                                createOrder: function() {
-                                    var token = getAuthToken();
-                                    var headers = { 'Content-Type': 'application/json' };
-                                    if (token) headers['Authorization'] = 'Bearer ' + token;
+                            try {
+                                var payLaterBtn = paypal.Buttons({
+                                    fundingSource: (paypal.FUNDING && paypal.FUNDING.PAYLATER) ? paypal.FUNDING.PAYLATER : undefined,
+                                    style: {
+                                        layout: 'vertical',
+                                        color: 'gold',
+                                        shape: 'rect',
+                                        height: 40
+                                    },
+                                    createOrder: function() {
+                                        var token = getAuthToken();
+                                        var headers = { 'Content-Type': 'application/json' };
+                                        if (token) headers['Authorization'] = 'Bearer ' + token;
 
-                                    return fetch('/api/v1/plugins/paypal/create-order', {
-                                        method: 'POST',
-                                        headers: headers,
-                                        body: JSON.stringify({
-                                            amount: amount,
-                                            currency: cfg.currency || 'EUR',
-                                            is_pay_in_3: true
-                                        })
-                                    }).then(function(r) {
-                                        return r.json().then(function(resData) {
-                                            if (!r.ok) throw new Error(resData.detail || 'Impossibile avviare il piano a 3 rate PayPal');
-                                            return resData.order_id;
+                                        return fetch('/api/v1/plugins/paypal/create-order', {
+                                            method: 'POST',
+                                            headers: headers,
+                                            body: JSON.stringify({
+                                                amount: amount,
+                                                currency: cfg.currency || 'EUR',
+                                                is_pay_in_3: true
+                                            })
+                                        }).then(function(r) {
+                                            return r.json().then(function(resData) {
+                                                if (!r.ok) throw new Error(resData.detail || 'Impossibile avviare il piano a 3 rate PayPal');
+                                                return resData.order_id;
+                                            });
                                         });
-                                    });
-                                },
-                                onApprove: function(data) {
-                                    var token = getAuthToken();
-                                    var cart = getCart();
-                                    var items = cart.map(function(i) {
-                                        return { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
-                                    });
-
-                                    var headers = { 'Content-Type': 'application/json' };
-                                    if (token) headers['Authorization'] = 'Bearer ' + token;
-
-                                    return fetch('/api/v1/plugins/paypal/capture-order', {
-                                        method: 'POST',
-                                        headers: headers,
-                                        body: JSON.stringify({
-                                            paypal_order_id: data.orderID,
-                                            items: items,
-                                            is_pay_in_3: true
-                                        })
-                                    }).then(function(r) {
-                                        return r.json().then(function(orderData) {
-                                            if (!r.ok) throw new Error(orderData.detail || 'Cattura piano a rate fallita');
-                                            localStorage.removeItem('zenshop_cart');
-                                            window.dispatchEvent(new Event('zenshop:cart-updated'));
-                                            if (typeof showStorefrontToast === 'function') {
-                                                showStorefrontToast('Pagamento a 3 rate confermato! Ordine ' + orderData.order_number, true);
-                                            }
-                                            setTimeout(function() { window.location.href = '/profile'; }, 1200);
+                                    },
+                                    onApprove: function(data) {
+                                        var token = getAuthToken();
+                                        var cart = getCart();
+                                        var items = cart.map(function(i) {
+                                            return { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
                                         });
-                                    });
-                                },
-                                onError: function(err) {
-                                    if (typeof showStorefrontToast === 'function') {
-                                        showStorefrontToast('Errore durante la rateizzazione PayPal: ' + (err.message || 'Operazione annullata'), false);
+
+                                        var headers = { 'Content-Type': 'application/json' };
+                                        if (token) headers['Authorization'] = 'Bearer ' + token;
+
+                                        return fetch('/api/v1/plugins/paypal/capture-order', {
+                                            method: 'POST',
+                                            headers: headers,
+                                            body: JSON.stringify({
+                                                paypal_order_id: data.orderID,
+                                                items: items,
+                                                is_pay_in_3: true
+                                            })
+                                        }).then(function(r) {
+                                            return r.json().then(function(orderData) {
+                                                if (!r.ok) throw new Error(orderData.detail || 'Cattura piano a rate fallita');
+                                                localStorage.removeItem('zenshop_cart');
+                                                window.dispatchEvent(new Event('zenshop:cart-updated'));
+                                                if (typeof showStorefrontToast === 'function') {
+                                                    showStorefrontToast('Pagamento a 3 rate confermato! Ordine ' + orderData.order_number, true);
+                                                }
+                                                setTimeout(function() { window.location.href = '/profile'; }, 1200);
+                                            });
+                                        });
+                                    },
+                                    onError: function(err) {
+                                        if (typeof showStorefrontToast === 'function') {
+                                            showStorefrontToast('Errore durante la rateizzazione PayPal: ' + (err.message || 'Operazione annullata'), false);
+                                        }
                                     }
+                                });
+
+                                if (payLaterBtn.isEligible && !payLaterBtn.isEligible()) {
+                                    btnContainer.classList.add('hidden');
+                                    var actionWrap = widget.querySelector('.zenshop-pay3-action-wrap');
+                                    if (actionWrap) actionWrap.classList.remove('hidden');
+                                } else {
+                                    payLaterBtn.render(btnContainer);
+                                    var actionWrap = widget.querySelector('.zenshop-pay3-action-wrap');
+                                    if (actionWrap) actionWrap.classList.add('hidden');
                                 }
-                            }).render(btnContainer);
+                            } catch (renderErr) {
+                                console.warn('Rendering del pulsante PayPal Pay Later non disponibile:', renderErr);
+                                btnContainer.classList.add('hidden');
+                                var actionWrap = widget.querySelector('.zenshop-pay3-action-wrap');
+                                if (actionWrap) actionWrap.classList.remove('hidden');
+                            }
                         }
                     });
                 });

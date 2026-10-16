@@ -116,6 +116,18 @@ class PayPalClient:
         formatted_amount = f"{max(0.01, float(amount)):.2f}"
         ref = reference_id or f"ORD-{int(time.time() * 1000)}"
 
+        experience_context: Dict[str, Any] = {
+            "brand_name": "ZenShop",
+            "landing_page": "LOGIN",
+            "user_action": "PAY_NOW",
+            "return_url": return_url or "https://example.com/checkout/success",
+            "cancel_url": cancel_url or "https://example.com/checkout/cancel",
+        }
+
+        if is_pay_in_3:
+            experience_context["payment_method_preference"] = "IMMEDIATE_PAYMENT_REQUIRED"
+            experience_context["locale"] = "it-IT"
+
         payload: Dict[str, Any] = {
             "intent": "CAPTURE",
             "purchase_units": [
@@ -128,30 +140,12 @@ class PayPalClient:
                     "description": f"Ordine ZenShop #{ref}",
                 }
             ],
-            "application_context": {
-                "brand_name": "ZenShop",
-                "landing_page": "LOGIN",
-                "user_action": "PAY_NOW",
-                "return_url": return_url or "https://example.com/checkout/success",
-                "cancel_url": cancel_url or "https://example.com/checkout/cancel",
+            "payment_source": {
+                "paypal": {
+                    "experience_context": experience_context,
+                }
             },
         }
-
-        # If Pay in 3 / Pay Later is requested, hint PayPal to present paylater funding source
-        if is_pay_in_3:
-            payload["payment_source"] = {
-                "paypal": {
-                    "experience_context": {
-                        "payment_method_preference": "IMMEDIATE_PAYMENT_REQUIRED",
-                        "brand_name": "ZenShop",
-                        "locale": "it-IT",
-                        "landing_page": "LOGIN",
-                        "user_action": "PAY_NOW",
-                        "return_url": return_url or "https://example.com/checkout/success",
-                        "cancel_url": cancel_url or "https://example.com/checkout/cancel",
-                    }
-                }
-            }
 
         try:
             with httpx.Client(timeout=15.0) as client:
