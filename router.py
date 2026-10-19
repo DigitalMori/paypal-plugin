@@ -444,6 +444,7 @@ def capture_paypal_order(
         shipping_phone=ship_info.get("shipping_phone") or payload.shipping_phone,
         shipping_email=ship_info.get("shipping_email") or payload.shipping_email,
         payment_method=payment_method_label,
+        payment_reference=capture_id,
         discount_codes=tx.discount_codes or payload.discount_codes,
         customer_notes=notes,
     )
