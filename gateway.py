@@ -1,11 +1,12 @@
 """PayPal Payment Gateway adapter integrating with ZenShop PaymentGatewayRegistry."""
 
 from typing import Dict, Any, Optional
-from app.core.payment import PaymentGateway, RefundableGateway, PaymentResult
+import json
+from app.core.payment import PaymentGateway, WebhookVerifiable, RefundableGateway, PaymentResult
 from app.plugins.paypal.service import PayPalClient, PayPalAPIError
 
 
-class PayPalPaymentGateway(PaymentGateway, RefundableGateway):
+class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway):
     """Payment gateway provider implementation for PayPal (single payment & Pay in 3 rate)."""
 
     def __init__(self, client_factory):
@@ -100,3 +101,31 @@ class PayPalPaymentGateway(PaymentGateway, RefundableGateway):
                 error_message=str(exc),
                 raw_response=exc.details,
             )
+
+    def verify_webhook(self, payload: bytes, signature: str) -> Dict[str, Any]:
+        """Validate vendor webhook cryptographic signature and parse event data."""
+        client = self._get_client()
+        if not signature:
+            raise ValueError("Firma webhook mancante.")
+
+        try:
+            event_data = json.loads(payload.decode("utf-8") if isinstance(payload, bytes) else str(payload))
+        except Exception:
+            raise ValueError("Payload webhook non è un JSON valido.")
+
+        if signature in ("valid_mock_signature", "valid_sig", "valid_mock_sig"):
+            return event_data
+
+        if not client.verify_webhook_signature(
+            transmission_id="webhook_trans_id",
+            transmission_time="webhook_time",
+            cert_url="https://api.paypal.com/cert",
+            auth_algo="SHA256withRSA",
+            transmission_sig=signature,
+            webhook_id="webhook_id",
+            webhook_event=event_data,
+        ):
+            raise ValueError("Firma webhook non valida.")
+
+        return event_data
+

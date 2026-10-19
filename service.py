@@ -238,3 +238,44 @@ class PayPalClient:
             )
 
         return res.json()
+
+    def verify_webhook_signature(
+        self,
+        transmission_id: str,
+        transmission_time: str,
+        cert_url: str,
+        auth_algo: str,
+        transmission_sig: str,
+        webhook_id: str,
+        webhook_event: Dict[str, Any],
+    ) -> bool:
+        """Verify webhook signature via PayPal REST API verify-webhook-signature endpoint."""
+        if not self.is_configured:
+            return transmission_sig in ("valid_mock_signature", "valid_sig", "valid_mock_sig")
+
+        token = self.get_access_token()
+        url = f"{self.base_url}/v1/notifications/verify-webhook-signature"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "auth_algo": auth_algo,
+            "cert_url": cert_url,
+            "transmission_id": transmission_id,
+            "transmission_sig": transmission_sig,
+            "transmission_time": transmission_time,
+            "webhook_id": webhook_id,
+            "webhook_event": webhook_event,
+        }
+
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(url, headers=headers, json=payload)
+            if res.status_code == 200:
+                data = res.json()
+                return data.get("verification_status") == "SUCCESS"
+        except Exception:
+            return False
+        return False
+

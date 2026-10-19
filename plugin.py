@@ -8,6 +8,7 @@ from app.core.payment import payment_registry
 from app.plugins.paypal.router import router as paypal_api_router
 from app.plugins.paypal.gateway import PayPalPaymentGateway
 from app.plugins.paypal.service import PayPalClient
+from app.plugins.paypal.models import PayPalTransactionORM
 
 
 _PAY_IN_3_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "pay_in_3_widget.html"
@@ -34,6 +35,10 @@ class PayPalPlugin(BasePlugin):
     version = "1.1.0"
     description = "Integrazione PayPal ufficiale con supporto Sandbox e Produzione (Pagamento singolo e 3 rate)."
     author = "ZenShop Team"
+
+    def get_models(self) -> List[Any]:
+        """Return list of SQLAlchemy ORM models provided by PayPal plugin."""
+        return [PayPalTransactionORM]
 
     def get_api_router(self) -> Optional[APIRouter]:
         """Expose PayPal REST API endpoints under /api/v1/plugins/paypal."""
