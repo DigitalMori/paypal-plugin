@@ -24,8 +24,10 @@ from app.core.permissions import get_current_user
 from app.core.config import settings
 from app.core.utils import utc_now
 from app.services.shipping import ShippingCalculationRequest
+import logging
 from app.plugins.paypal.service import PayPalClient, PayPalAPIError
 
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/paypal", tags=["Plugin: PayPal"])
 
@@ -253,9 +255,10 @@ def create_paypal_order(
                     approve_url = link.get("href")
                     break
         except PayPalAPIError as exc:
+            logger.error("PayPal order creation failed: %s (status: %s, details: %s)", exc, getattr(exc, "status_code", None), getattr(exc, "details", None))
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Errore PayPal durante la creazione dell'ordine: {str(exc)}",
+                detail="Impossibile avviare il pagamento PayPal. Riprova più tardi.",
             )
 
     # Persist immutable transaction session server-side
@@ -352,15 +355,17 @@ def capture_paypal_order(
         try:
             capture_data = client.capture_order(payload.paypal_order_id)
         except PayPalAPIError as exc:
+            logger.error("PayPal capture failed for order %s: %s (status: %s, details: %s)", payload.paypal_order_id, exc, getattr(exc, "status_code", None), getattr(exc, "details", None))
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Errore durante la cattura del pagamento PayPal: {str(exc)}",
+                detail="Impossibile completare il pagamento PayPal. Controlla lo stato del tuo conto o riprova.",
             )
 
         capture_status = capture_data.get("status")
 
         # ONLY COMPLETED is acceptable. APPROVED is explicitly rejected!
         if capture_status != "COMPLETED":
+            logger.warning("PayPal capture status not COMPLETED for %s: %s", payload.paypal_order_id, capture_status)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Transazione PayPal non completata (stato: {capture_status}). Solo lo stato COMPLETED è considerato valido.",
@@ -369,24 +374,27 @@ def capture_paypal_order(
         # Extract capture transaction id, amount, and currency
         units = capture_data.get("purchase_units", [])
         if not units:
+            logger.error("PayPal response missing purchase_units for order %s: %s", payload.paypal_order_id, capture_data)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Risposta PayPal non valida: purchase_units assenti.",
+                detail="Risposta del fornitore di pagamento non valida.",
             )
 
         payments = units[0].get("payments", {})
         captures = payments.get("captures", [])
         if not captures:
+            logger.error("PayPal response missing captures for order %s: %s", payload.paypal_order_id, capture_data)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Risposta PayPal non valida: catture di pagamento assenti.",
+                detail="Risposta del fornitore di pagamento non valida.",
             )
 
         first_capture = captures[0]
         if first_capture.get("status") != "COMPLETED":
+            logger.warning("PayPal first capture status not COMPLETED for %s: %s", payload.paypal_order_id, first_capture.get("status"))
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Cattura PayPal non completata (stato: {first_capture.get('status')}).",
+                detail="Cattura del pagamento PayPal non completata.",
             )
 
         capture_id = first_capture.get("id", capture_id)
@@ -396,14 +404,16 @@ def capture_paypal_order(
 
         # Reconcile captured amount and currency against immutable server record
         if abs(captured_val - float(tx.amount)) > 0.01:
+            logger.error("Amount mismatch for order %s: captured %s %s vs expected %s %s", payload.paypal_order_id, captured_val, captured_curr, tx.amount, tx.currency)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Riconciliazione importo fallita: importo catturato {captured_val} {captured_curr} non coincide con l'ordine atteso {tx.amount} {tx.currency}.",
+                detail="Riconciliazione importo fallita: l'importo pagato non coincide con l'ordine atteso.",
             )
         if captured_curr != tx.currency.upper():
+            logger.error("Currency mismatch for order %s: captured %s vs expected %s", payload.paypal_order_id, captured_curr, tx.currency)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Riconciliazione valuta fallita: valuta catturata {captured_curr} non coincide con l'ordine atteso {tx.currency}.",
+                detail="Riconciliazione valuta fallita: la valuta non coincide con l'ordine atteso.",
             )
     else:
         capture_id = f"sim_tx_{payload.paypal_order_id}"
@@ -453,9 +463,10 @@ def capture_paypal_order(
         new_order = order_ctrl.create_order(payload=create_payload, current_user=current_user)
         order_ctrl.update_status(order_id=new_order.id, new_status="processing", current_user=current_user)
     except Exception as exc:
+        logger.error("Internal order registration failed after PayPal capture %s: %s", capture_id, exc, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Errore durante la registrazione dell'ordine a sistema: {str(exc)}",
+            detail="Si è verificato un errore durante la registrazione dell'ordine a sistema.",
         )
 
     # 6. Update transaction state for future idempotency

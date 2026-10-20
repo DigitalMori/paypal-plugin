@@ -1,9 +1,12 @@
 """PayPal Payment Gateway adapter integrating with ZenShop PaymentGatewayRegistry."""
 
+import logging
 from typing import Dict, Any, Optional
 import json
 from app.core.payment import PaymentGateway, WebhookVerifiable, RefundableGateway, PaymentResult
 from app.plugins.paypal.service import PayPalClient, PayPalAPIError
+
+logger = logging.getLogger(__name__)
 
 
 class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway):
@@ -71,10 +74,11 @@ class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway)
                 raw_response=order_data,
             )
         except PayPalAPIError as exc:
+            logger.error("PayPal gateway error during payment creation: %s", exc)
             return PaymentResult(
                 success=False,
-                error_message=str(exc),
-                raw_response=exc.details,
+                error_message="Errore durante l'elaborazione del pagamento con PayPal.",
+                raw_response=None,
             )
 
     def refund(self, transaction_id: str, amount: Optional[float] = None) -> PaymentResult:
@@ -96,10 +100,11 @@ class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway)
                 raw_response=refund_data,
             )
         except PayPalAPIError as exc:
+            logger.error("PayPal gateway error during refund: %s", exc)
             return PaymentResult(
                 success=False,
-                error_message=str(exc),
-                raw_response=exc.details,
+                error_message="Errore durante l'elaborazione del rimborso PayPal.",
+                raw_response=None,
             )
 
     def verify_webhook(self, payload: bytes, signature: str) -> Dict[str, Any]:

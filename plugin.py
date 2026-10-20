@@ -83,7 +83,8 @@ class PayPalPlugin(BasePlugin):
             settings_orm = settings_ctrl.get_or_create_settings()
             extra = settings_orm.extra_settings or {}
             client_id = extra.get("paypal_client_id", "")
-            secret_key = extra.get("paypal_secret_key", "")
+            from app.core.security import decrypt_field
+            secret_key = decrypt_field(extra.get("paypal_secret_key", ""))
             env = extra.get("paypal_environment", "sandbox")
             return PayPalClient(client_id=client_id, secret_key=secret_key, environment=env)
         finally:
