@@ -61,6 +61,13 @@ class PayPalPlugin(BasePlugin):
                 "description": N_("Secret Key dell'applicazione PayPal per autenticazione OAuth2."),
             },
             {
+                "key": "paypal_webhook_id",
+                "label": N_("PayPal Webhook ID"),
+                "type": "text",
+                "default": "",
+                "description": N_("ID del Webhook configurato nella dashboard sviluppatori di PayPal."),
+            },
+            {
                 "key": "paypal_environment",
                 "label": N_("Ambiente PayPal (sandbox/production)"),
                 "type": "text",
@@ -84,9 +91,15 @@ class PayPalPlugin(BasePlugin):
             extra = settings_orm.extra_settings or {}
             client_id = extra.get("paypal_client_id", "")
             from app.core.security import decrypt_field
-            secret_key = decrypt_field(extra.get("paypal_secret_key", ""))
+            secret_key = decrypt_field(extra.get("paypal_secret_key", "")) or ""
             env = extra.get("paypal_environment", "sandbox")
-            return PayPalClient(client_id=client_id, secret_key=secret_key, environment=env)
+            webhook_id = extra.get("paypal_webhook_id", "") or ""
+            return PayPalClient(
+                client_id=client_id,
+                secret_key=secret_key,
+                environment=env,
+                webhook_id=webhook_id,
+            )
         finally:
             if close_session:
                 session.close()

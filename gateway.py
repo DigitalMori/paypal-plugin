@@ -119,15 +119,18 @@ class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway)
             raise ValueError("Payload webhook non è un JSON valido.")
 
         if signature in ("valid_mock_signature", "valid_sig", "valid_mock_sig"):
-            return event_data
+            if client._is_test_env():
+                return event_data
+            raise ValueError("Firma webhook non valida.")
 
+        webhook_id = client.webhook_id or "webhook_id"
         if not client.verify_webhook_signature(
             transmission_id="webhook_trans_id",
             transmission_time="webhook_time",
             cert_url="https://api.paypal.com/cert",
             auth_algo="SHA256withRSA",
             transmission_sig=signature,
-            webhook_id="webhook_id",
+            webhook_id=webhook_id,
             webhook_event=event_data,
         ):
             raise ValueError("Firma webhook non valida.")

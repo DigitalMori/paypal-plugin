@@ -38,9 +38,16 @@ def get_paypal_client(db: Session = Depends(get_db)) -> PayPalClient:
     settings_orm = settings_ctrl.get_or_create_settings()
     extra = settings_orm.extra_settings or {}
     client_id = extra.get("paypal_client_id", "")
-    secret_key = extra.get("paypal_secret_key", "")
+    from app.core.security import decrypt_field
+    secret_key = decrypt_field(extra.get("paypal_secret_key", "")) or ""
     env = extra.get("paypal_environment", "sandbox")
-    return PayPalClient(client_id=client_id, secret_key=secret_key, environment=env)
+    webhook_id = extra.get("paypal_webhook_id", "") or getattr(settings, "PAYPAL_WEBHOOK_ID", "") or ""
+    return PayPalClient(
+        client_id=client_id,
+        secret_key=secret_key,
+        environment=env,
+        webhook_id=webhook_id,
+    )
 
 
 def get_optional_current_user(
@@ -507,7 +514,22 @@ async def handle_paypal_webhook(
     cert_url = headers.get("PAYPAL-CERT-URL") or headers.get("paypal-cert-url")
     auth_algo = headers.get("PAYPAL-AUTH-ALGO") or headers.get("paypal-auth-algo")
     transmission_sig = headers.get("PAYPAL-TRANSMISSION-SIG") or headers.get("paypal-transmission-sig")
-    webhook_id = "zenshop_paypal_webhook"
+    # Resolve dynamically configured PayPal Webhook ID from client/backoffice or settings
+    webhook_id = (
+        client.webhook_id
+        or getattr(settings, "PAYPAL_WEBHOOK_ID", "")
+        or ""
+    ).strip()
+
+    if not webhook_id:
+        if client._is_test_env():
+            webhook_id = "zenshop_paypal_webhook"
+        else:
+            logger.error("PayPal Webhook ID non configurato. Impossibile verificare la firma del webhook.")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="PayPal Webhook ID non configurato nel backoffice.",
+            )
 
     if not transmission_sig:
         raise HTTPException(

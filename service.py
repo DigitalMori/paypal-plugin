@@ -5,9 +5,12 @@ following PayPal v2 Checkout REST API standards.
 """
 
 import base64
+import logging
 import time
 from typing import Dict, Any, Optional
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 SANDBOX_BASE_URL = "https://api-m.sandbox.paypal.com"
@@ -26,13 +29,34 @@ class PayPalAPIError(Exception):
 class PayPalClient:
     """HTTP client for PayPal v2 REST APIs with token caching and environment switching."""
 
-    def __init__(self, client_id: str, secret_key: str, environment: str = "sandbox"):
+    def __init__(
+        self,
+        client_id: str,
+        secret_key: str,
+        environment: str = "sandbox",
+        webhook_id: Optional[str] = None,
+    ):
         self.client_id = (client_id or "").strip()
         self.secret_key = (secret_key or "").strip()
         self.environment = (environment or "sandbox").strip().lower()
+        self.webhook_id = (webhook_id or "").strip()
 
         self._cached_token: Optional[str] = None
         self._token_expires_at: float = 0.0
+
+    @staticmethod
+    def _is_test_env() -> bool:
+        """Check if executing within a test framework or configured test environment."""
+        import os
+        import sys
+        from app.core.config import settings
+
+        env = str(getattr(settings, "ENVIRONMENT", "")).lower()
+        return (
+            env in ("test", "testing")
+            or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+            or "pytest" in sys.modules
+        )
 
     @property
     def is_configured(self) -> bool:
@@ -251,7 +275,12 @@ class PayPalClient:
     ) -> bool:
         """Verify webhook signature via PayPal REST API verify-webhook-signature endpoint."""
         if not self.is_configured:
-            return transmission_sig in ("valid_mock_signature", "valid_sig", "valid_mock_sig")
+            if self._is_test_env():
+                return transmission_sig in ("valid_mock_signature", "valid_sig", "valid_mock_sig")
+            logger.warning(
+                "PayPal webhook signature verification rejected: credentials not configured outside test environment."
+            )
+            return False
 
         token = self.get_access_token()
         url = f"{self.base_url}/v1/notifications/verify-webhook-signature"
