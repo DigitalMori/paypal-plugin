@@ -120,8 +120,27 @@ def get_paypal_config(
     )
 
 
+def _same_origin_url(request: Request, candidate: Optional[str], default_path: str) -> str:
+    """Rebuild a client-supplied redirect URL on the trusted store origin (prevents open redirects).
+
+    Only the path and query of the candidate are kept; scheme and host always come from the
+    validated store base URL.
+    """
+    from urllib.parse import urlsplit
+    from app.core.security import get_safe_base_url
+
+    base = get_safe_base_url(request).rstrip("/")
+    path = default_path
+    if candidate and isinstance(candidate, str):
+        parts = urlsplit(candidate.strip())
+        if parts.path.startswith("/") and not parts.path.startswith("//"):
+            path = parts.path + (f"?{parts.query}" if parts.query else "")
+    return f"{base}{path}"
+
+
 @router.post("/create-order", summary="Create order on PayPal REST API (Sandbox or Production)")
 def create_paypal_order(
+    request: Request,
     payload: CreatePayPalOrderRequest,
     client: PayPalClient = Depends(get_paypal_client),
     db: Session = Depends(get_db),
@@ -221,12 +240,12 @@ def create_paypal_order(
         shipping_fee = float(shipping_res.shipping_cost)
 
         authoritative_amount = max(0.01, round(subtotal - discount_amount + shipping_fee, 2))
-    elif payload.amount is not None and payload.amount > 0:
-        authoritative_amount = round(float(payload.amount), 2)
     else:
+        # SECURITY: never accept a client-chosen amount. The charged amount must always be
+        # computed server-side from the cart items, which are then snapshotted on the transaction.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Specificare gli articoli del carrello o l'importo dell'ordine.",
+            detail="Il carrello è vuoto: specificare gli articoli dell'ordine.",
         )
 
     # Order creation with PayPal API or controlled local simulation
@@ -249,8 +268,8 @@ def create_paypal_order(
                 amount=authoritative_amount,
                 currency=currency,
                 reference_id=payload.reference_id,
-                return_url=payload.return_url,
-                cancel_url=payload.cancel_url,
+                return_url=_same_origin_url(request, payload.return_url, "/checkout?paypal_return=1"),
+                cancel_url=_same_origin_url(request, payload.cancel_url, "/checkout"),
                 is_pay_in_3=payload.is_pay_in_3,
             )
             order_id = order_data.get("id")
@@ -436,9 +455,9 @@ def capture_paypal_order(
             )
             for it in tx.cart_items
         ]
-    elif payload.items and len(payload.items) > 0:
-        final_items = payload.items
     else:
+        # SECURITY: order items come exclusively from the server-side snapshot taken when the
+        # PayPal order was created; client-supplied items are ignored to prevent cart substitution.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Nessun articolo associato alla transazione PayPal.",
@@ -468,7 +487,17 @@ def capture_paypal_order(
 
     try:
         new_order = order_ctrl.create_order(payload=create_payload, current_user=current_user)
-        order_ctrl.update_status(order_id=new_order.id, new_status="processing", current_user=current_user)
+        # SECURITY: only mark the order as paid/processing when the order total matches the amount
+        # actually captured. A mismatch (e.g. prices changed between creation and capture) leaves the
+        # order pending for manual review instead of shipping goods that were not fully paid.
+        order_total = float(getattr(new_order, "total_amount", 0.0) or 0.0)
+        if abs(order_total - float(tx.amount)) <= 0.01:
+            order_ctrl.update_status(order_id=new_order.id, new_status="processing", current_user=current_user)
+        else:
+            logger.error(
+                "PayPal order %s: captured %s %s but order %s totals %s. Order left pending for manual review.",
+                payload.paypal_order_id, tx.amount, tx.currency, new_order.order_number, order_total,
+            )
     except Exception as exc:
         logger.error("Internal order registration failed after PayPal capture %s: %s", capture_id, exc, exc_info=True)
         raise HTTPException(

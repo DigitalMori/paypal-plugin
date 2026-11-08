@@ -28,6 +28,14 @@
                     } catch(e) { return []; }
                 }
 
+        function getCartItems() {
+            return getCart().map(function(i) {
+                var it = { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
+                if (i.variant_id) it.variant_id = Number(i.variant_id);
+                return it;
+            }).filter(function(i) { return i.product_id > 0; });
+        }
+
                 function computeCartTotal() {
                     var cart = getCart();
                     return cart.reduce(function(acc, item) {
@@ -56,7 +64,7 @@
                                     method: 'POST',
                                     headers: headers,
                                     body: JSON.stringify({
-                                        amount: total,
+                                        items: getCartItems(),
                                         currency: (cfg && cfg.currency) || 'EUR',
                                         return_url: window.location.origin + '/checkout?paypal_return=1',
                                         cancel_url: window.location.origin + '/checkout'
@@ -135,7 +143,7 @@
                                     method: 'POST',
                                     headers: headers,
                                     body: JSON.stringify({
-                                        amount: total,
+                                        items: getCartItems(),
                                         currency: cfg.currency || 'EUR',
                                         is_pay_in_3: false
                                     })
@@ -148,10 +156,7 @@
                             },
                             onApprove: function(data) {
                                 var token = getAuthToken();
-                                var cart = getCart();
-                                var items = cart.map(function(i) {
-                                    return { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
-                                });
+                                var items = getCartItems();
 
                                 var headers = { 'Content-Type': 'application/json' };
                                 if (token) headers['Authorization'] = 'Bearer ' + token;

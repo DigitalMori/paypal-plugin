@@ -58,6 +58,14 @@
             } catch(e) { return []; }
         }
 
+        function getCartItems() {
+            return getCart().map(function(i) {
+                var it = { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
+                if (i.variant_id) it.variant_id = Number(i.variant_id);
+                return it;
+            }).filter(function(i) { return i.product_id > 0; });
+        }
+
         function detectCurrentAmount() {
             var priceWidget = document.querySelector('[data-widget="product-price"], [data-zenshop-widget="product-price"]');
             if (priceWidget && priceWidget.textContent) {
@@ -156,7 +164,7 @@
                             method: 'POST',
                             headers: headers,
                             body: JSON.stringify({
-                                amount: amount,
+                                items: getCartItems(),
                                 currency: 'EUR',
                                 is_pay_in_3: true,
                                 return_url: window.location.origin + '/checkout?paypal_return=1',
@@ -168,8 +176,7 @@
                         if (approveUrl) {
                             window.location.href = approveUrl;
                         } else if (orderData.is_simulated) {
-                            var cart = getCart();
-                            var items = cart.map(function(i) { return { product_id: Number(i.id), quantity: Number(i.quantity) || 1 }; });
+                            var items = getCartItems();
                             var capRes = await fetch('/api/v1/plugins/paypal/capture-order', {
                                 method: 'POST',
                                 headers: headers,
@@ -267,7 +274,7 @@
                                             method: 'POST',
                                             headers: headers,
                                             body: JSON.stringify({
-                                                amount: amount,
+                                                items: getCartItems(),
                                                 currency: cfg.currency || 'EUR',
                                                 is_pay_in_3: true
                                             })
@@ -280,10 +287,7 @@
                                     },
                                     onApprove: function(data) {
                                         var token = getAuthToken();
-                                        var cart = getCart();
-                                        var items = cart.map(function(i) {
-                                            return { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
-                                        });
+                                        var items = getCartItems();
 
                                         var headers = { 'Content-Type': 'application/json' };
                                         if (token) headers['Authorization'] = 'Bearer ' + token;
