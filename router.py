@@ -150,7 +150,9 @@ def create_paypal_order(
     settings_ctrl = SettingsController(db=db)
     store_cfg = settings_ctrl.get_store_settings()
     configured_currency = (store_cfg.get("currency") or store_cfg.get("store_currency") or "EUR").upper()
-    currency = (payload.currency or configured_currency).upper()
+    # SECURITY: the currency is always the store's configured one; the client-supplied
+    # `payload.currency` is ignored (otherwise 100 JPY could pay for 100 EUR).
+    currency = configured_currency
 
     validated_items: List[Dict[str, Any]] = []
     authoritative_amount: float = 0.0
@@ -486,7 +488,7 @@ def capture_paypal_order(
     )
 
     try:
-        new_order = order_ctrl.create_order(payload=create_payload, current_user=current_user)
+        new_order = order_ctrl.create_order(payload=create_payload, current_user=current_user, trusted_payment=True)
         # SECURITY: only mark the order as paid/processing when the order total matches the amount
         # actually captured. A mismatch (e.g. prices changed between creation and capture) leaves the
         # order pending for manual review instead of shipping goods that were not fully paid.
