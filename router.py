@@ -245,11 +245,7 @@ def create_paypal_order(
         # computed server-side from the cart items, which are then snapshotted on the transaction.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-<<<<<<< HEAD
-            detail="Il carrello è vuoto: specificare gli articoli dell'ordine.",
-=======
-            detail="Specify the cart items or the order amount.",
->>>>>>> 1851c51 (refactor: update codebase for default English user language and template manager improvements)
+            detail="The cart is empty: specify the order items.",
         )
 
     # Order creation with PayPal API or controlled local simulation
