@@ -165,17 +165,17 @@ def create_paypal_order(
             if not prod:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Prodotto con ID {item.product_id} non trovato.",
+                    detail=f"Product with ID {item.product_id} not found.",
                 )
             if not prod.is_active:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Il prodotto '{prod.name}' non è disponibile per l'acquisto.",
+                    detail=f"Product '{prod.name}' is not available for purchase.",
                 )
             if prod.stock is not None and item.quantity > prod.stock:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Quantità richiesta per '{prod.name}' non disponibile (disponibilità: {prod.stock}).",
+                    detail=f"Requested quantity for '{prod.name}' is not available (available: {prod.stock}).",
                 )
 
             unit_p = float(prod.price)
@@ -187,7 +187,7 @@ def create_paypal_order(
                     if variant_obj.stock is not None and item.quantity > variant_obj.stock:
                         raise HTTPException(
                             status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"Quantità richiesta per la variante '{variant_obj.name}' non disponibile.",
+                            detail=f"Requested quantity for variant '{variant_obj.name}' is not available.",
                         )
                     if variant_obj.price is not None:
                         unit_p = float(variant_obj.price)
@@ -245,7 +245,11 @@ def create_paypal_order(
         # computed server-side from the cart items, which are then snapshotted on the transaction.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
+<<<<<<< HEAD
             detail="Il carrello è vuoto: specificare gli articoli dell'ordine.",
+=======
+            detail="Specify the cart items or the order amount.",
+>>>>>>> 1851c51 (refactor: update codebase for default English user language and template manager improvements)
         )
 
     # Order creation with PayPal API or controlled local simulation
@@ -254,7 +258,7 @@ def create_paypal_order(
         if not settings.DEBUG:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="PayPal non è configurato nell'ambiente corrente.",
+                detail="PayPal is not configured in the current environment.",
             )
         sim_id = f"sim_order_{int(time.time() * 1000)}"
         order_id = sim_id
@@ -284,7 +288,7 @@ def create_paypal_order(
             logger.error("PayPal order creation failed: %s (status: %s, details: %s)", exc, getattr(exc, "status_code", None), getattr(exc, "details", None))
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Impossibile avviare il pagamento PayPal. Riprova più tardi.",
+                detail="Unable to start the PayPal payment. Please try again later.",
             )
 
     # Persist immutable transaction session server-side
@@ -335,7 +339,7 @@ def capture_paypal_order(
     if not current_user or not current_user.id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Autenticazione richiesta per completare l'ordine.",
+            detail="Authentication required to complete the order.",
         )
 
     # 1. Reconcile with immutable server-side PayPal transaction
@@ -346,14 +350,14 @@ def capture_paypal_order(
     if not tx:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Transazione PayPal non trovata o non associata ad alcuna sessione di checkout valida.",
+            detail="PayPal transaction not found or not linked to any valid checkout session.",
         )
 
     # 2. Strict User Authorization check
     if tx.user_id is not None and tx.user_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Accesso non autorizzato: la sessione PayPal appartiene a un altro utente.",
+            detail="Unauthorized access: the PayPal session belongs to another user.",
         )
     if tx.user_id is None:
         tx.user_id = current_user.id
@@ -384,7 +388,7 @@ def capture_paypal_order(
             logger.error("PayPal capture failed for order %s: %s (status: %s, details: %s)", payload.paypal_order_id, exc, getattr(exc, "status_code", None), getattr(exc, "details", None))
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Impossibile completare il pagamento PayPal. Controlla lo stato del tuo conto o riprova.",
+                detail="Unable to complete the PayPal payment. Check your account status or try again.",
             )
 
         capture_status = capture_data.get("status")
@@ -394,7 +398,7 @@ def capture_paypal_order(
             logger.warning("PayPal capture status not COMPLETED for %s: %s", payload.paypal_order_id, capture_status)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Transazione PayPal non completata (stato: {capture_status}). Solo lo stato COMPLETED è considerato valido.",
+                detail=f"PayPal transaction not completed (status: {capture_status}). Only the COMPLETED status is considered valid.",
             )
 
         # Extract capture transaction id, amount, and currency
@@ -403,7 +407,7 @@ def capture_paypal_order(
             logger.error("PayPal response missing purchase_units for order %s: %s", payload.paypal_order_id, capture_data)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Risposta del fornitore di pagamento non valida.",
+                detail="Invalid response from the payment provider.",
             )
 
         payments = units[0].get("payments", {})
@@ -412,7 +416,7 @@ def capture_paypal_order(
             logger.error("PayPal response missing captures for order %s: %s", payload.paypal_order_id, capture_data)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Risposta del fornitore di pagamento non valida.",
+                detail="Invalid response from the payment provider.",
             )
 
         first_capture = captures[0]
@@ -420,7 +424,7 @@ def capture_paypal_order(
             logger.warning("PayPal first capture status not COMPLETED for %s: %s", payload.paypal_order_id, first_capture.get("status"))
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cattura del pagamento PayPal non completata.",
+                detail="PayPal payment capture not completed.",
             )
 
         capture_id = first_capture.get("id", capture_id)
@@ -433,13 +437,13 @@ def capture_paypal_order(
             logger.error("Amount mismatch for order %s: captured %s %s vs expected %s %s", payload.paypal_order_id, captured_val, captured_curr, tx.amount, tx.currency)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Riconciliazione importo fallita: l'importo pagato non coincide con l'ordine atteso.",
+                detail="Amount reconciliation failed: the paid amount does not match the expected order.",
             )
         if captured_curr != tx.currency.upper():
             logger.error("Currency mismatch for order %s: captured %s vs expected %s", payload.paypal_order_id, captured_curr, tx.currency)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Riconciliazione valuta fallita: la valuta non coincide con l'ordine atteso.",
+                detail="Currency reconciliation failed: the currency does not match the expected order.",
             )
     else:
         capture_id = f"sim_tx_{payload.paypal_order_id}"
@@ -460,14 +464,14 @@ def capture_paypal_order(
         # PayPal order was created; client-supplied items are ignored to prevent cart substitution.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Nessun articolo associato alla transazione PayPal.",
+            detail="No items linked to the PayPal transaction.",
         )
 
     ship_info = tx.shipping_info or {}
     payment_method_label = "PayPal (3 rate)" if (tx.is_pay_in_3 or payload.is_pay_in_3) else "PayPal"
     notes = tx.customer_notes or payload.customer_notes or ""
     if is_simulated:
-        notes = f"[Simulazione] {notes}".strip()
+        notes = f"[Simulation] {notes}".strip()
     else:
         notes = f"[PayPal TxID: {capture_id} ({client.environment.upper()})] {notes}".strip()
 
@@ -502,7 +506,7 @@ def capture_paypal_order(
         logger.error("Internal order registration failed after PayPal capture %s: %s", capture_id, exc, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Si è verificato un errore durante la registrazione dell'ordine a sistema.",
+            detail="An error occurred while recording the order.",
         )
 
     # 6. Update transaction state for future idempotency
@@ -534,7 +538,7 @@ async def handle_paypal_webhook(
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Payload webhook non in formato JSON valido.",
+            detail="The webhook payload is not valid JSON.",
         )
 
     headers = request.headers
@@ -554,16 +558,16 @@ async def handle_paypal_webhook(
         if client._is_test_env():
             webhook_id = "zenshop_paypal_webhook"
         else:
-            logger.error("PayPal Webhook ID non configurato. Impossibile verificare la firma del webhook.")
+            logger.error("PayPal Webhook ID not configured. Unable to verify the webhook signature.")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="PayPal Webhook ID non configurato nel backoffice.",
+                detail="PayPal Webhook ID is not configured in the backoffice.",
             )
 
     if not transmission_sig:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Firma crittografica del webhook PayPal mancante.",
+            detail="Missing PayPal webhook cryptographic signature.",
         )
 
     is_valid = client.verify_webhook_signature(
@@ -579,7 +583,7 @@ async def handle_paypal_webhook(
     if not is_valid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Firma del webhook PayPal non valida.",
+            detail="Invalid PayPal webhook signature.",
         )
 
     event_type = body_json.get("event_type", "")

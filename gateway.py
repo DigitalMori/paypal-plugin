@@ -77,7 +77,7 @@ class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway)
             logger.error("PayPal gateway error during payment creation: %s", exc)
             return PaymentResult(
                 success=False,
-                error_message="Errore durante l'elaborazione del pagamento con PayPal.",
+                error_message="Error processing the PayPal payment.",
                 raw_response=None,
             )
 
@@ -103,7 +103,7 @@ class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway)
             logger.error("PayPal gateway error during refund: %s", exc)
             return PaymentResult(
                 success=False,
-                error_message="Errore durante l'elaborazione del rimborso PayPal.",
+                error_message="Error processing the PayPal refund.",
                 raw_response=None,
             )
 
@@ -111,17 +111,17 @@ class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway)
         """Validate vendor webhook cryptographic signature and parse event data."""
         client = self._get_client()
         if not signature:
-            raise ValueError("Firma webhook mancante.")
+            raise ValueError("Missing webhook signature.")
 
         try:
             event_data = json.loads(payload.decode("utf-8") if isinstance(payload, bytes) else str(payload))
         except Exception:
-            raise ValueError("Payload webhook non è un JSON valido.")
+            raise ValueError("The webhook payload is not valid JSON.")
 
         if signature in ("valid_mock_signature", "valid_sig", "valid_mock_sig"):
             if client._is_test_env():
                 return event_data
-            raise ValueError("Firma webhook non valida.")
+            raise ValueError("Invalid webhook signature.")
 
         webhook_id = client.webhook_id or "webhook_id"
         if not client.verify_webhook_signature(
@@ -133,7 +133,7 @@ class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway)
             webhook_id=webhook_id,
             webhook_event=event_data,
         ):
-            raise ValueError("Firma webhook non valida.")
+            raise ValueError("Invalid webhook signature.")
 
         return event_data
 

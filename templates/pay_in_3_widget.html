@@ -9,25 +9,25 @@
                     <span class="font-bold text-xs sm:text-sm tracking-tight text-white zenshop-pay3-headline">
                         Paga in 3 rate da <span class="zenshop-pay3-amount font-extrabold text-sky-400">€ 16,66</span>/mese
                     </span>
-                    <span class="text-[11px] text-slate-400 zenshop-pay3-subtext">Senza interessi (TAEG 0%) • Nessun costo aggiuntivo</span>
+                    <span class="text-[11px] text-slate-400 zenshop-pay3-subtext">Interest-free (0% APR) • No additional fees</span>
                 </div>
             </div>
             <span class="text-[10px] uppercase font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                3 Rate Zero Interessi
+                3 Interest-Free Installments
             </span>
         </div>
         <!-- Official PayPal Pay Later message container (hydrated when SDK active) -->
         <div class="zenshop-paypal-sdk-message hidden py-1"></div>
         <div class="flex items-center justify-between text-xs text-slate-400 border-t border-white/10 pt-2">
-            <span class="zenshop-pay3-eligibility text-[11px] text-slate-400">Per ordini idonei da 30 € a 2.000 €</span>
+            <span class="zenshop-pay3-eligibility text-[11px] text-slate-400">For eligible orders from €30 to €2,000</span>
             <button type="button" class="zenshop-pay3-info-btn text-sky-400 hover:text-sky-300 underline font-medium cursor-pointer inline-flex items-center gap-1 transition-colors bg-transparent border-0 p-0" data-action="paypal-pay3-info">
-                <span>Maggiori info</span>
+                <span>More info</span>
                 <i class="ti ti-info-circle text-xs"></i>
             </button>
         </div>
         <div class="zenshop-pay3-warning hidden text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5 items-center gap-2">
             <i class="ti ti-alert-triangle shrink-0 text-base"></i>
-            <span>Paga in 3 rate è disponibile per ordini compresi tra 30 € e 2.000 €.</span>
+            <span>Pay in 3 is available for orders between €30 and €2,000.</span>
         </div>
         <!-- Real PayPal Pay Later action button container -->
         <div class="zenshop-pay3-button-container hidden pt-2 border-t border-white/5"></div>
@@ -35,7 +35,7 @@
         <div class="zenshop-pay3-action-wrap hidden pt-2 border-t border-white/10">
             <button type="button" data-action="paypal-pay3-checkout" class="w-full py-3 bg-[#003087] hover:bg-[#002266] text-white font-extrabold text-xs rounded-xl shadow-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer">
                 <i class="ti ti-brand-paypal text-base"></i>
-                <span>Paga in 3 rate da <span class="zenshop-pay3-btn-amount font-black">€ 16,66</span> con PayPal</span>
+                <span>Pay in 3 installments of <span class="zenshop-pay3-btn-amount font-black">€ 16.66</span> with PayPal</span>
             </button>
         </div>
     </div>
@@ -156,7 +156,7 @@
                     var headers = { 'Content-Type': 'application/json' };
                     if (token) headers['Authorization'] = 'Bearer ' + token;
                     if (typeof showStorefrontToast === 'function') {
-                        showStorefrontToast('Avvio pagamento in 3 rate con PayPal...', true);
+                        showStorefrontToast('Starting Pay in 3 with PayPal...', true);
                     }
 
                     try {
@@ -191,16 +191,16 @@
                                 localStorage.removeItem('zenshop_cart');
                                 window.dispatchEvent(new Event('zenshop:cart-updated'));
                                 if (typeof showStorefrontToast === 'function') {
-                                    showStorefrontToast('PayPal: Pagamento in 3 rate confermato! Ordine ' + capData.order_number, true);
+                                    showStorefrontToast('PayPal: Pay in 3 confirmed! Order ' + capData.order_number, true);
                                 }
                                 setTimeout(function() { window.location.href = '/profile'; }, 1200);
                             }
                         } else {
-                            throw new Error(orderData.detail || 'Impossibile avviare il pagamento PayPal.');
+                            throw new Error(orderData.detail || 'Unable to start the PayPal payment.');
                         }
                     } catch(err) {
                         if (typeof showStorefrontToast === 'function') {
-                            showStorefrontToast(err.message || 'Errore durante la connessione con PayPal.', false);
+                            showStorefrontToast(err.message || 'Error connecting to PayPal.', false);
                         }
                     }
                 });
@@ -280,7 +280,7 @@
                                             })
                                         }).then(function(r) {
                                             return r.json().then(function(resData) {
-                                                if (!r.ok) throw new Error(resData.detail || 'Impossibile avviare il piano a 3 rate PayPal');
+                                                if (!r.ok) throw new Error(resData.detail || 'Unable to start the PayPal Pay in 3 plan');
                                                 return resData.order_id;
                                             });
                                         });
@@ -302,11 +302,11 @@
                                             })
                                         }).then(function(r) {
                                             return r.json().then(function(orderData) {
-                                                if (!r.ok) throw new Error(orderData.detail || 'Cattura piano a rate fallita');
+                                                if (!r.ok) throw new Error(orderData.detail || 'Installment plan capture failed');
                                                 localStorage.removeItem('zenshop_cart');
                                                 window.dispatchEvent(new Event('zenshop:cart-updated'));
                                                 if (typeof showStorefrontToast === 'function') {
-                                                    showStorefrontToast('Pagamento a 3 rate confermato! Ordine ' + orderData.order_number, true);
+                                                    showStorefrontToast('Pay in 3 confirmed! Order ' + orderData.order_number, true);
                                                 }
                                                 setTimeout(function() { window.location.href = '/profile'; }, 1200);
                                             });
@@ -314,7 +314,7 @@
                                     },
                                     onError: function(err) {
                                         if (typeof showStorefrontToast === 'function') {
-                                            showStorefrontToast('Errore durante la rateizzazione PayPal: ' + (err.message || 'Operazione annullata'), false);
+                                            showStorefrontToast('PayPal installment error: ' + (err.message || 'Operation cancelled'), false);
                                         }
                                     }
                                 });
@@ -329,7 +329,7 @@
                                     if (actionWrap) actionWrap.classList.add('hidden');
                                 }
                             } catch (renderErr) {
-                                console.warn('Rendering del pulsante PayPal Pay Later non disponibile:', renderErr);
+                                console.warn('PayPal Pay Later button rendering not available:', renderErr);
                                 btnContainer.classList.add('hidden');
                                 var actionWrap = widget.querySelector('.zenshop-pay3-action-wrap');
                                 if (actionWrap) actionWrap.classList.remove('hidden');
@@ -339,7 +339,7 @@
                 });
             })
             .catch(function(err) {
-                console.warn('Configurazione PayPal caricata con fallback.', err);
+                console.warn('PayPal configuration loaded with fallback.', err);
             });
     }
 
@@ -357,8 +357,8 @@
                                 <i class="ti ti-brand-paypal text-lg"></i>
                             </span>
                             <div>
-                                <h3 class="text-base font-bold text-white tracking-tight">Paga in 3 rate con PayPal</h3>
-                                <p class="text-xs text-sky-400 font-medium">Senza interessi né costi di gestione (TAEG 0%)</p>
+                                <h3 class="text-base font-bold text-white tracking-tight">Pay in 3 with PayPal</h3>
+                                <p class="text-xs text-sky-400 font-medium">No interest or management fees (0% APR)</p>
                             </div>
                         </div>
                         <button type="button" class="zenshop-pay3-modal-close text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors cursor-pointer bg-transparent border-0">
@@ -367,37 +367,37 @@
                     </div>
                     <div class="py-5 space-y-4 text-xs text-slate-300">
                         <p class="leading-relaxed">
-                            Acquista subito e dividi l'importo del tuo ordine in 3 rate mensili uguali, addebitate direttamente sul tuo conto PayPal o sulla carta collegata.
+                            Buy now and split your order total into 3 equal monthly installments, charged directly to your PayPal account or linked card.
                         </p>
                         <div class="bg-slate-950/60 border border-white/10 rounded-xl p-4 space-y-3">
-                            <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Piano di rateizzazione stimato:</div>
+                            <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Estimated installment plan:</div>
                             <div class="flex items-center justify-between text-xs">
                                 <span class="flex items-center gap-2 text-white font-medium">
-                                    <i class="ti ti-circle-number-1 text-sky-400 text-base"></i> 1ª rata (oggi all'ordine):
+                                    <i class="ti ti-circle-number-1 text-sky-400 text-base"></i> 1st installment (today, at checkout):
                                 </span>
                                 <span class="font-bold text-sky-400 zenshop-modal-inst-1">${symbol} ${installment}</span>
                             </div>
                             <div class="flex items-center justify-between text-xs">
                                 <span class="flex items-center gap-2 text-white font-medium">
-                                    <i class="ti ti-circle-number-2 text-sky-400 text-base"></i> 2ª rata (tra 1 mese):
+                                    <i class="ti ti-circle-number-2 text-sky-400 text-base"></i> 2nd installment (in 1 month):
                                 </span>
                                 <span class="font-bold text-sky-400 zenshop-modal-inst-2">${symbol} ${installment}</span>
                             </div>
                             <div class="flex items-center justify-between text-xs">
                                 <span class="flex items-center gap-2 text-white font-medium">
-                                    <i class="ti ti-circle-number-3 text-sky-400 text-base"></i> 3ª rata (tra 2 mesi):
+                                    <i class="ti ti-circle-number-3 text-sky-400 text-base"></i> 3rd installment (in 2 months):
                                 </span>
                                 <span class="font-bold text-sky-400 zenshop-modal-inst-3">${symbol} ${installment}</span>
                             </div>
                         </div>
                         <div class="p-3 bg-sky-500/10 border border-sky-500/20 rounded-xl space-y-1 text-[11px] text-sky-300">
-                            <div class="font-bold flex items-center gap-1.5"><i class="ti ti-shield-check"></i> Condizioni di idoneità:</div>
-                            <p class="text-slate-400">Disponibile per ordini idonei tra 30 € e 2.000 €. Soggetto ad approvazione del credito da parte di PayPal. Valido per maggiorenni titolari di un conto PayPal personale registrato.</p>
+                            <div class="font-bold flex items-center gap-1.5"><i class="ti ti-shield-check"></i> Eligibility conditions:</div>
+                            <p class="text-slate-400">Available for eligible orders between €30 and €2,000. Subject to PayPal credit approval. Valid for adult holders of a registered personal PayPal account.</p>
                         </div>
                     </div>
                     <div class="pt-3 border-t border-white/10 flex justify-end">
                         <button type="button" class="zenshop-pay3-modal-close px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs rounded-xl transition-all cursor-pointer">
-                            Ho capito
+                            Got it
                         </button>
                     </div>
                 </div>

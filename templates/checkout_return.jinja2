@@ -7,7 +7,7 @@
 
                     window.history.replaceState({}, document.title, window.location.pathname);
                     if (typeof showStorefrontToast === 'function') {
-                        showStorefrontToast({{ _('Conferma del pagamento PayPal in corso...') | tojson }}, true);
+                        showStorefrontToast({{ _('Confirming PayPal payment...') | tojson }}, true);
                     }
 
                     const customerToken = localStorage.getItem('zenshop_customer_token') || (document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/) || [])[1];
@@ -43,7 +43,7 @@
 
                         const captureData = await captureRes.json();
                         if (!captureRes.ok) {
-                            throw new Error(captureData.detail || {{ _('Errore durante la conferma del pagamento PayPal.') | tojson }});
+                            throw new Error(captureData.detail || {{ _('Error while confirming the PayPal payment.') | tojson }});
                         }
 
                         localStorage.removeItem('zenshop_cart');
@@ -52,12 +52,12 @@
                         window.dispatchEvent(new Event('zenshop:cart-updated'));
 
                         if (typeof showStorefrontToast === 'function') {
-                            showStorefrontToast(`PayPal: {{ _('Ordine') | tojson }} ${captureData.order_number} {{ _('pagato e confermato con successo!') | tojson }}`, true);
+                            showStorefrontToast(`PayPal: {{ _('Order') | tojson }} ${captureData.order_number} {{ _('paid and confirmed successfully!') | tojson }}`, true);
                         }
                         setTimeout(() => { window.location.href = '/profile'; }, 1500);
                     } catch (err) {
                         if (typeof showStorefrontToast === 'function') {
-                            showStorefrontToast(err.message || {{ _('Cattura del pagamento PayPal non riuscita.') | tojson }}, false);
+                            showStorefrontToast(err.message || {{ _('PayPal payment capture failed.') | tojson }}, false);
                         }
                     }
                 })();

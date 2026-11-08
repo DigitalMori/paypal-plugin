@@ -33,7 +33,7 @@ class PayPalPlugin(BasePlugin):
     id = "paypal"
     name = "PayPal Payments"
     version = "1.1.0"
-    description = "Integrazione PayPal ufficiale con supporto Sandbox e Produzione (Pagamento singolo e 3 rate)."
+    description = "Official PayPal integration with Sandbox and Production support (single payment and Pay in 3)."
     author = "ZenShop Team"
 
     def get_models(self) -> List[Any]:
@@ -51,28 +51,28 @@ class PayPalPlugin(BasePlugin):
                 "label": N_("PayPal Client ID"),
                 "type": "text",
                 "default": "",
-                "description": N_("Client ID dell'applicazione PayPal Developer (Sandbox o Live)."),
+                "description": N_("Client ID of the PayPal Developer application (Sandbox or Live)."),
             },
             {
                 "key": "paypal_secret_key",
                 "label": N_("PayPal Secret Key"),
                 "type": "text",
                 "default": "",
-                "description": N_("Secret Key dell'applicazione PayPal per autenticazione OAuth2."),
+                "description": N_("Secret Key of the PayPal application for OAuth2 authentication."),
             },
             {
                 "key": "paypal_webhook_id",
                 "label": N_("PayPal Webhook ID"),
                 "type": "text",
                 "default": "",
-                "description": N_("ID del Webhook configurato nella dashboard sviluppatori di PayPal."),
+                "description": N_("Webhook ID configured in the PayPal developer dashboard."),
             },
             {
                 "key": "paypal_environment",
-                "label": N_("Ambiente PayPal (sandbox/production)"),
+                "label": N_("PayPal Environment (sandbox/production)"),
                 "type": "text",
                 "default": "sandbox",
-                "description": N_("Imposta 'sandbox' per test o 'production' per addebiti reali."),
+                "description": N_("Set 'sandbox' for testing or 'production' for real charges."),
             }
         ]
 
@@ -111,7 +111,7 @@ class PayPalPlugin(BasePlugin):
                 "plugin_id": "paypal",
                 "widget_id": "paypal_button_widget",
                 "title": N_("PayPal Checkout Button"),
-                "description": N_("Pulsante ufficiale PayPal per checkout singolo o immediato"),
+                "description": N_("Official PayPal button for single or instant checkout"),
                 "icon": "ti ti-brand-paypal",
                 "grapesjs_block": {
                     "id": "zenshop-plugin-paypal",
@@ -125,12 +125,12 @@ class PayPalPlugin(BasePlugin):
                 "type": "plugin_widget",
                 "plugin_id": "paypal",
                 "widget_id": "paypal_pay_in_3_widget",
-                "title": N_("PayPal Paga in 3 rate"),
-                "description": N_("Mostra la rateizzazione in 3 rate a tasso zero con PayPal"),
+                "title": N_("PayPal Pay in 3"),
+                "description": N_("Show interest-free Pay in 3 installments with PayPal"),
                 "icon": "ti ti-calendar-stats",
                 "grapesjs_block": {
                     "id": "zenshop-plugin-paypal-pay-in-3",
-                    "label": N_("PayPal 3 Rate"),
+                    "label": N_("PayPal Pay in 3"),
                     "category": "ZenShop Widgets",
                     "content": _load_pay_in_3_widget_content(),
                     "attributes": {"class": "gjs-block-custom"},
