@@ -24,6 +24,8 @@ from app.core.permissions import get_current_user
 from app.core.config import settings
 from app.core.utils import utc_now
 from app.services.shipping import ShippingCalculationRequest
+from app.services.size_pricing import resolve_size_row
+from app.core.exceptions import BusinessRuleViolationError
 import logging
 from app.plugins.paypal.service import PayPalClient, PayPalAPIError
 
@@ -182,23 +184,41 @@ def create_paypal_order(
 
             unit_p = float(prod.price)
             variant_obj = None
+            size_res = None
 
             if item.variant_id:
                 variant_obj = db.query(ProductVariantORM).filter(ProductVariantORM.id == item.variant_id).first()
                 if variant_obj:
-                    if variant_obj.stock is not None and item.quantity > variant_obj.stock:
+                    try:
+                        size_res = resolve_size_row(db, variant_obj.id, getattr(item, "size_value", None))
+                    except BusinessRuleViolationError as exc:
+                        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.detail)
+                    if size_res is not None:
+                        if size_res.stock is not None and item.quantity > size_res.stock:
+                            raise HTTPException(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                detail=f"Requested quantity for size '{size_res.value}' is not available.",
+                            )
+                    elif variant_obj.stock is not None and item.quantity > variant_obj.stock:
                         raise HTTPException(
                             status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Requested quantity for variant '{variant_obj.name}' is not available.",
                         )
                     if variant_obj.price is not None:
                         unit_p = float(variant_obj.price)
+                    if size_res is not None and size_res.price is not None:
+                        unit_p = size_res.price
 
             it_total = unit_p * item.quantity
             subtotal += it_total
 
             w = variant_obj.weight if (variant_obj and variant_obj.weight is not None) else (getattr(prod, "weight", 0.0) or 0.0)
             v = variant_obj.volume if (variant_obj and variant_obj.volume is not None) else (getattr(prod, "volume", 0.0) or 0.0)
+            if size_res is not None:
+                if size_res.weight is not None:
+                    w = size_res.weight
+                if size_res.volume is not None:
+                    v = size_res.volume
             total_weight += w * item.quantity
             total_volume += v * item.quantity
 
@@ -208,6 +228,7 @@ def create_paypal_order(
                 "quantity": item.quantity,
                 "variant_id": variant_obj.id if variant_obj else item.variant_id,
                 "variant_name": item.variant_name if item.variant_name else (variant_obj.name if variant_obj else None),
+                "size_value": size_res.value if size_res else None,
                 "unit_price": unit_p,
                 "total_price": it_total,
             })
@@ -454,6 +475,7 @@ def capture_paypal_order(
                 quantity=it["quantity"],
                 variant_id=it.get("variant_id"),
                 variant_name=it.get("variant_name"),
+                size_value=it.get("size_value"),
             )
             for it in tx.cart_items
         ]
