@@ -79,7 +79,7 @@ class PayPalClient:
     def get_access_token(self, force_refresh: bool = False) -> str:
         """Obtain or return cached OAuth 2.0 access token."""
         if not self.is_configured:
-            raise PayPalAPIError("PayPal Client ID e Secret Key non sono configurati.")
+            raise PayPalAPIError("PayPal Client ID and Secret Key are not configured.")
 
         now = time.time()
         if not force_refresh and self._cached_token and now < self._token_expires_at - 60:
@@ -96,11 +96,11 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(url, headers=headers, data=data)
         except Exception as exc:
-            raise PayPalAPIError(f"Errore di rete durante la richiesta del token PayPal: {exc}")
+            raise PayPalAPIError(f"Network error while requesting the PayPal token: {exc}")
 
         if res.status_code != 200:
             raise PayPalAPIError(
-                f"Autenticazione PayPal fallita (HTTP {res.status_code}): {res.text}",
+                f"PayPal authentication failed (HTTP {res.status_code}): {res.text}",
                 status_code=res.status_code,
                 details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
             )
@@ -110,7 +110,7 @@ class PayPalClient:
         expires_in = int(json_data.get("expires_in", 3600))
 
         if not token:
-            raise PayPalAPIError("Risposta PayPal priva di access_token valido.")
+            raise PayPalAPIError("PayPal response without a valid access_token.")
 
         self._cached_token = token
         self._token_expires_at = now + expires_in
@@ -161,7 +161,7 @@ class PayPalClient:
                         "currency_code": currency.upper(),
                         "value": formatted_amount,
                     },
-                    "description": f"Ordine ZenShop #{ref}",
+                    "description": f"ZenShop Order #{ref}",
                 }
             ],
             "payment_source": {
@@ -175,11 +175,11 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(url, headers=headers, json=payload)
         except Exception as exc:
-            raise PayPalAPIError(f"Errore di rete durante la creazione dell'ordine PayPal: {exc}")
+            raise PayPalAPIError(f"Network error while creating the PayPal order: {exc}")
 
         if res.status_code not in (200, 201):
             raise PayPalAPIError(
-                f"Creazione ordine PayPal fallita (HTTP {res.status_code}): {res.text}",
+                f"PayPal order creation failed (HTTP {res.status_code}): {res.text}",
                 status_code=res.status_code,
                 details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
             )
@@ -200,11 +200,11 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(url, headers=headers, json={})
         except Exception as exc:
-            raise PayPalAPIError(f"Errore di rete durante la cattura dell'ordine PayPal: {exc}")
+            raise PayPalAPIError(f"Network error while capturing the PayPal order: {exc}")
 
         if res.status_code not in (200, 201):
             raise PayPalAPIError(
-                f"Cattura ordine PayPal fallita (HTTP {res.status_code}): {res.text}",
+                f"PayPal order capture failed (HTTP {res.status_code}): {res.text}",
                 status_code=res.status_code,
                 details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
             )
@@ -224,11 +224,11 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.get(url, headers=headers)
         except Exception as exc:
-            raise PayPalAPIError(f"Errore di rete durante il recupero dell'ordine PayPal: {exc}")
+            raise PayPalAPIError(f"Network error while retrieving the PayPal order: {exc}")
 
         if res.status_code != 200:
             raise PayPalAPIError(
-                f"Recupero ordine PayPal fallito (HTTP {res.status_code}): {res.text}",
+                f"PayPal order retrieval failed (HTTP {res.status_code}): {res.text}",
                 status_code=res.status_code,
             )
 
@@ -253,11 +253,11 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(url, headers=headers, json=payload)
         except Exception as exc:
-            raise PayPalAPIError(f"Errore di rete durante il rimborso PayPal: {exc}")
+            raise PayPalAPIError(f"Network error during the PayPal refund: {exc}")
 
         if res.status_code not in (200, 201):
             raise PayPalAPIError(
-                f"Rimborso PayPal fallito (HTTP {res.status_code}): {res.text}",
+                f"PayPal refund failed (HTTP {res.status_code}): {res.text}",
                 status_code=res.status_code,
             )
 
