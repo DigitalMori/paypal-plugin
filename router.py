@@ -13,6 +13,8 @@ from app.db.models import (
 )
 from app.plugins.paypal.models import PayPalTransactionORM
 from app.controllers.settings import SettingsController
+from app.controllers.shipping_settings import ShippingSettingsController
+from app.repositories.product import ProductRepository
 from app.controllers.order import OrderController
 from app.routes.order import get_order_controller
 from app.schemas.user import UserInternal
@@ -213,7 +215,10 @@ def create_paypal_order(
         discount_amount = DiscountService(DiscountCodeRepository(db)).estimate(payload.discount_codes, subtotal)
 
         # Calculate shipping strictly server-side
-        shipping_res = settings_ctrl.calculate_shipping_cost(
+        shipping_calculator = ShippingSettingsController(
+            settings_provider=settings_ctrl, product_lookup=ProductRepository(db).get
+        )
+        shipping_res = shipping_calculator.calculate_shipping_cost(
             ShippingCalculationRequest(
                 weight=total_weight,
                 volume=total_volume,

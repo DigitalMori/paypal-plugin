@@ -35,6 +35,7 @@ class PayPalPlugin(BasePlugin):
     version = "1.1.0"
     description = "Official PayPal integration with Sandbox and Production support (single payment and Pay in 3)."
     author = "ZenShop Team"
+    provides_payment_method = True
 
     def get_models(self) -> List[Any]:
         """Return list of SQLAlchemy ORM models provided by PayPal plugin."""
