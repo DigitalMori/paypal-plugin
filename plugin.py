@@ -7,7 +7,7 @@ from app.core.plugins import BasePlugin
 from app.core.payment import payment_registry
 from app.plugins.paypal.router import router as paypal_api_router
 from app.plugins.paypal.gateway import PayPalPaymentGateway
-from app.plugins.paypal.service import PayPalClient
+from app.plugins.paypal.service import PayPalClient, paypal_client_from_settings
 from app.plugins.paypal.models import PayPalTransactionORM
 
 
@@ -79,28 +79,15 @@ class PayPalPlugin(BasePlugin):
 
     def _create_paypal_client(self, session: Optional[Session] = None) -> PayPalClient:
         """Helper factory returning PayPalClient initialized with current store settings."""
-        from app.controllers.settings import SettingsController
         from app.db.session import SessionLocal
+        from app.services.store_settings import store_settings_for
 
         close_session = False
         if session is None:
             session = SessionLocal()
             close_session = True
         try:
-            settings_ctrl = SettingsController(db=session)
-            settings_orm = settings_ctrl.get_or_create_settings()
-            extra = settings_orm.extra_settings or {}
-            client_id = extra.get("paypal_client_id", "")
-            from app.core.security import decrypt_field
-            secret_key = decrypt_field(extra.get("paypal_secret_key", "")) or ""
-            env = extra.get("paypal_environment", "sandbox")
-            webhook_id = extra.get("paypal_webhook_id", "") or ""
-            return PayPalClient(
-                client_id=client_id,
-                secret_key=secret_key,
-                environment=env,
-                webhook_id=webhook_id,
-            )
+            return paypal_client_from_settings(store_settings_for(session).get_or_create_settings())
         finally:
             if close_session:
                 session.close()

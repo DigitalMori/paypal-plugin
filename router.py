@@ -12,7 +12,7 @@ from app.db.models import (
     OrderORM,
 )
 from app.plugins.paypal.models import PayPalTransactionORM
-from app.controllers.settings import SettingsController
+from app.services.store_settings import IStoreSettingsProvider, get_store_settings_provider, store_settings_for
 from app.controllers.shipping_settings import ShippingSettingsController
 from app.repositories.product import ProductRepository
 from app.controllers.order import OrderController
@@ -30,28 +30,20 @@ from app.repositories.discount_code import DiscountCodeRepository
 from app.repositories.variant import ProductVariantRepository
 from app.core.exceptions import BusinessRuleViolationError
 import logging
-from app.plugins.paypal.service import PayPalClient, PayPalAPIError
+from app.plugins.paypal.service import PayPalClient, PayPalAPIError, paypal_client_from_settings
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/paypal", tags=["Plugin: PayPal"])
 
 
-def get_paypal_client(db: Session = Depends(get_db)) -> PayPalClient:
+def get_paypal_client(
+    store: IStoreSettingsProvider = Depends(get_store_settings_provider),
+) -> PayPalClient:
     """Instantiate PayPalClient from stored plugin configuration in DB."""
-    settings_ctrl = SettingsController(db=db)
-    settings_orm = settings_ctrl.get_or_create_settings()
-    extra = settings_orm.extra_settings or {}
-    client_id = extra.get("paypal_client_id", "")
-    from app.core.security import decrypt_field
-    secret_key = decrypt_field(extra.get("paypal_secret_key", "")) or ""
-    env = extra.get("paypal_environment", "sandbox")
-    webhook_id = extra.get("paypal_webhook_id", "") or getattr(settings, "PAYPAL_WEBHOOK_ID", "") or ""
-    return PayPalClient(
-        client_id=client_id,
-        secret_key=secret_key,
-        environment=env,
-        webhook_id=webhook_id,
+    return paypal_client_from_settings(
+        store.get_or_create_settings(),
+        default_webhook_id=getattr(settings, "PAYPAL_WEBHOOK_ID", "") or "",
     )
 
 
@@ -113,9 +105,7 @@ def get_paypal_config(
     client: PayPalClient = Depends(get_paypal_client),
 ) -> PayPalConfigResponse:
     """Return public client-side configuration for PayPal SDK (client_id, environment, currency)."""
-    settings_ctrl = SettingsController(db=db)
-    store_cfg = settings_ctrl.get_store_settings()
-    currency = store_cfg.get("currency") or store_cfg.get("store_currency", "EUR")
+    currency = store_settings_for(db).get_or_create_settings().currency or "EUR"
 
     return PayPalConfigResponse(
         is_configured=client.is_configured,
@@ -152,9 +142,8 @@ def create_paypal_order(
     current_user: Optional[UserInternal] = Depends(get_optional_current_user),
 ) -> Dict[str, Any]:
     """Create a PayPal v2 checkout order with authoritative server-side calculation and immutable session."""
-    settings_ctrl = SettingsController(db=db)
-    store_cfg = settings_ctrl.get_store_settings()
-    configured_currency = (store_cfg.get("currency") or store_cfg.get("store_currency") or "EUR").upper()
+    store = store_settings_for(db)
+    configured_currency = (store.get_or_create_settings().currency or "EUR").upper()
     # SECURITY: the currency is always the store's configured one; the client-supplied
     # `payload.currency` is ignored (otherwise 100 JPY could pay for 100 EUR).
     currency = configured_currency
@@ -216,7 +205,7 @@ def create_paypal_order(
 
         # Calculate shipping strictly server-side
         shipping_calculator = ShippingSettingsController(
-            settings_provider=settings_ctrl, product_lookup=ProductRepository(db).get
+            settings_provider=store, product_lookup=ProductRepository(db).get
         )
         shipping_res = shipping_calculator.calculate_shipping_cost(
             ShippingCalculationRequest(
