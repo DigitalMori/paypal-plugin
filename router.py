@@ -1,7 +1,6 @@
 """FastAPI Router for PayPal plugin handling checkout order creation, server reconciliation, capture, and webhooks."""
 
 import time
-from datetime import timezone
 from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Request, Header, status
 from pydantic import BaseModel, Field
@@ -10,8 +9,6 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.db.models import (
     ProductORM,
-    ProductVariantORM,
-    DiscountCodeORM,
     OrderORM,
 )
 from app.plugins.paypal.models import PayPalTransactionORM
@@ -22,9 +19,13 @@ from app.schemas.user import UserInternal
 from app.schemas.order import CreateOrderPayload, CreateOrderItemPayload
 from app.core.permissions import get_current_user
 from app.core.config import settings
-from app.core.utils import utc_now
 from app.services.shipping import ShippingCalculationRequest
-from app.services.size_pricing import resolve_size_row
+from app.services.size_pricing import SizeRowService
+from app.services.stock import InventoryService, StockLine
+from app.services.line_pricing import line_values
+from app.services.discounts import DiscountService
+from app.repositories.discount_code import DiscountCodeRepository
+from app.repositories.variant import ProductVariantRepository
 from app.core.exceptions import BusinessRuleViolationError
 import logging
 from app.plugins.paypal.service import PayPalClient, PayPalAPIError
@@ -164,6 +165,9 @@ def create_paypal_order(
         total_weight = 0.0
         total_volume = 0.0
 
+        inventory = InventoryService.for_session(db)
+        variant_repo = ProductVariantRepository(db)
+        size_rows = SizeRowService.for_session(db)
         for item in payload.items:
             prod = db.query(ProductORM).filter(ProductORM.id == item.product_id).first()
             if not prod:
@@ -176,51 +180,23 @@ def create_paypal_order(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Product '{prod.name}' is not available for purchase.",
                 )
-            if prod.stock is not None and item.quantity > prod.stock:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Requested quantity for '{prod.name}' is not available (available: {prod.stock}).",
-                )
 
-            unit_p = float(prod.price)
-            variant_obj = None
-            size_res = None
+            # Same variant rule as order placement: the only variant is implied when none is given.
+            v_id = InventoryService.resolve_variant_id(prod, item.variant_id, strict=False)
+            variant_obj = variant_repo.get_for_product(v_id, prod.id) if v_id else None
+            try:
+                size_res = size_rows.resolve(variant_obj.id, getattr(item, "size_value", None)) if variant_obj else None
+                # Same availability rule as order placement (size row, else variant).
+                inventory.ensure_available(StockLine(prod, variant_obj, size_res), item.quantity)
+            except BusinessRuleViolationError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.detail)
 
-            if item.variant_id:
-                variant_obj = db.query(ProductVariantORM).filter(ProductVariantORM.id == item.variant_id).first()
-                if variant_obj:
-                    try:
-                        size_res = resolve_size_row(db, variant_obj.id, getattr(item, "size_value", None))
-                    except BusinessRuleViolationError as exc:
-                        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.detail)
-                    if size_res is not None:
-                        if size_res.stock is not None and item.quantity > size_res.stock:
-                            raise HTTPException(
-                                status_code=status.HTTP_400_BAD_REQUEST,
-                                detail=f"Requested quantity for size '{size_res.value}' is not available.",
-                            )
-                    elif variant_obj.stock is not None and item.quantity > variant_obj.stock:
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"Requested quantity for variant '{variant_obj.name}' is not available.",
-                        )
-                    if variant_obj.price is not None:
-                        unit_p = float(variant_obj.price)
-                    if size_res is not None and size_res.price is not None:
-                        unit_p = size_res.price
-
+            values = line_values(prod, variant_obj, size_res)
+            unit_p = values.unit_price
             it_total = unit_p * item.quantity
             subtotal += it_total
-
-            w = variant_obj.weight if (variant_obj and variant_obj.weight is not None) else (getattr(prod, "weight", 0.0) or 0.0)
-            v = variant_obj.volume if (variant_obj and variant_obj.volume is not None) else (getattr(prod, "volume", 0.0) or 0.0)
-            if size_res is not None:
-                if size_res.weight is not None:
-                    w = size_res.weight
-                if size_res.volume is not None:
-                    v = size_res.volume
-            total_weight += w * item.quantity
-            total_volume += v * item.quantity
+            total_weight += values.weight * item.quantity
+            total_volume += values.volume * item.quantity
 
             validated_items.append({
                 "product_id": prod.id,
@@ -233,24 +209,8 @@ def create_paypal_order(
                 "total_price": it_total,
             })
 
-        # Calculate discounts strictly server-side
-        discount_amount = 0.0
-        if payload.discount_codes:
-            raw_codes = [c.strip().upper() for c in payload.discount_codes if c and c.strip()]
-            if raw_codes:
-                now_utc = utc_now()
-                valid_dcs = []
-                for code in raw_codes:
-                    dc = db.query(DiscountCodeORM).filter(DiscountCodeORM.code == code).first()
-                    if dc and dc.is_active:
-                        exp = dc.expires_at if (dc.expires_at and dc.expires_at.tzinfo) else (dc.expires_at.replace(tzinfo=timezone.utc) if dc.expires_at else None)
-                        if not exp or exp >= now_utc:
-                            valid_dcs.append(dc)
-
-                percentages = [dc for dc in valid_dcs if dc.discount_type == "percentage"]
-                fixed_total = min(sum(float(dc.value) for dc in valid_dcs if dc.discount_type == "fixed"), subtotal)
-                percentage_amount = (subtotal - fixed_total) * float(percentages[0].value) / 100.0 if percentages else 0.0
-                discount_amount = round(min(fixed_total + percentage_amount, subtotal), 2)
+        # Calculate discounts strictly server-side (same rules as order placement; invalid codes ignored)
+        discount_amount = DiscountService(DiscountCodeRepository(db)).estimate(payload.discount_codes, subtotal)
 
         # Calculate shipping strictly server-side
         shipping_res = settings_ctrl.calculate_shipping_cost(
