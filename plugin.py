@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.core.i18n import N_
 from app.core.plugins import BasePlugin
 from app.core.payment import payment_registry
+from app.core.payment_methods import PaymentMethodRule
 from app.plugins.paypal.router import router as paypal_api_router
 from app.plugins.paypal.gateway import PayPalPaymentGateway
 from app.plugins.paypal.service import PayPalClient, paypal_client_from_settings
@@ -125,6 +126,10 @@ class PayPalPlugin(BasePlugin):
                 },
             }
         ]
+
+    def get_payment_method_rules(self) -> List[PaymentMethodRule]:
+        """PayPal orders ("PayPal", "PayPal (3 rate)") are created only by the verified capture flow."""
+        return [PaymentMethodRule(aliases=("paypal",), match_substring=True, requires_verified_capture=True)]
 
     def get_storefront_scripts(self) -> List[str]:
         """Hook return callback script for PayPal checkout into storefront."""
