@@ -308,3 +308,15 @@ class PayPalClient:
             return False
         return False
 
+
+def paypal_client_from_settings(settings_orm: Any, default_webhook_id: str = "") -> "PayPalClient":
+    """Build a PayPalClient from the plugin fields stored in the store ``extra_settings``."""
+    from app.core.security import decrypt_field
+
+    extra = getattr(settings_orm, "extra_settings", None) or {}
+    return PayPalClient(
+        client_id=extra.get("paypal_client_id", ""),
+        secret_key=decrypt_field(extra.get("paypal_secret_key", "")) or "",
+        environment=extra.get("paypal_environment", "sandbox"),
+        webhook_id=extra.get("paypal_webhook_id", "") or default_webhook_id or "",
+    )

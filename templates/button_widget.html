@@ -32,6 +32,7 @@
             return getCart().map(function(i) {
                 var it = { product_id: Number(i.id), quantity: Number(i.quantity) || 1 };
                 if (i.variant_id) it.variant_id = Number(i.variant_id);
+                if (i.size_value) it.size_value = String(i.size_value);
                 return it;
             }).filter(function(i) { return i.product_id > 0; });
         }

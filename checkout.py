@@ -1,0 +1,202 @@
+"""PayPal checkout use cases: start a payment session, capture it, place the order.
+
+Security invariants:
+- every session is owned by the authenticated user who started it; it can never be claimed later;
+- the charged amount and currency are computed server-side and snapshotted on the transaction;
+- only a COMPLETED capture whose amount and currency match the snapshot creates an order
+  (``reconciliation``), and the order is created at most once (``PayPalOrderFinalizer``), whether the
+  browser capture or the webhook gets there first;
+- PayPal is asked to capture a session only once: a session already captured is finalized directly;
+- order lines always come from the snapshot, never from the capture request (no cart substitution);
+- simulated sessions exist only when PayPal is not configured and simulation is allowed (DEBUG);
+- provider error details are logged, never returned to the client.
+"""
+
+import logging
+import time
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
+
+from app.core.exceptions import AuthenticationFailedError
+from app.plugins.paypal.errors import PayPalCheckoutError, PayPalSessionForbiddenError
+from app.plugins.paypal.finalizer import (  # noqa: F401 (IOrderPlacement re-exported for importers)
+    _SHIPPING_FIELDS,
+    SIMULATED_CAPTURE_PREFIX,
+    STATUS_CAPTURED,
+    IOrderPlacement,
+    PayPalOrderFinalizer,
+    payment_method_for,
+)
+from app.plugins.paypal.models import PayPalTransactionORM
+from app.plugins.paypal.reconciliation import AMOUNT_TOLERANCE, capture_from_order, is_already_captured_error, verify_capture  # noqa: F401
+from app.plugins.paypal.repository import PayPalTransactionRepository
+from app.plugins.paypal.schemas import CapturePayPalOrderRequest, CreatePayPalOrderRequest
+from app.plugins.paypal.service import PayPalAPIError, PayPalClient
+from app.schemas.user import UserInternal
+from app.services.checkout import CheckoutQuote
+
+logger = logging.getLogger(__name__)
+
+MINIMUM_CHARGE = 0.01
+
+
+class ICheckoutQuoter(Protocol):
+    def quote(self, items: Any, discount_codes: Any = None) -> CheckoutQuote: ...
+
+
+class PayPalCheckoutService:
+    def __init__(
+        self,
+        client: PayPalClient,
+        transactions: PayPalTransactionRepository,
+        quoter: ICheckoutQuoter,
+        finalizer: PayPalOrderFinalizer,
+        currency: str,
+        allow_simulation: bool,
+        clock: Callable[[], float] = time.time,
+    ):
+        self._client = client
+        self._transactions = transactions
+        self._quoter = quoter
+        self._finalizer = finalizer
+        # SECURITY: always the store's configured currency; a client-supplied one is ignored.
+        self._currency = (currency or "EUR").upper()
+        self._allow_simulation = allow_simulation
+        self._clock = clock
+
+    # ---- create ------------------------------------------------------------------
+
+    def create_order(
+        self,
+        request: CreatePayPalOrderRequest,
+        user_id: Optional[int],
+        return_url: str,
+        cancel_url: str,
+    ) -> Dict[str, Any]:
+        # SECURITY: a session is always bound to its owner; an ownerless one could be claimed by
+        # anyone who learns the PayPal order id.
+        if not user_id:
+            raise AuthenticationFailedError("Authentication required to start a PayPal payment.")
+        quote = self._quoter.quote(request.items or [], request.discount_codes)
+        amount = max(MINIMUM_CHARGE, quote.total)
+        order_id, order_status, links, approve_url, simulated = self._start_provider_order(
+            amount, request, return_url, cancel_url
+        )
+
+        self._transactions.add(PayPalTransactionORM(
+            paypal_order_id=order_id,
+            user_id=user_id,
+            amount=amount,
+            currency=self._currency,
+            status="CREATED",
+            cart_items=[line.snapshot() for line in quote.lines],
+            shipping_info={field: getattr(request, field) for field in _SHIPPING_FIELDS},
+            discount_codes=request.discount_codes or [],
+            customer_notes=request.customer_notes,
+            is_pay_in_3=request.is_pay_in_3,
+        ))
+        self._transactions.commit()
+
+        return {
+            "order_id": order_id,
+            "amount": amount,
+            "currency": self._currency,
+            "status": order_status,
+            "is_simulated": simulated,
+            "environment": "simulation" if simulated else self._client.environment,
+            "links": links,
+            "approve_url": approve_url,
+            "is_pay_in_3": request.is_pay_in_3,
+        }
+
+    def _start_provider_order(
+        self, amount: float, request: CreatePayPalOrderRequest, return_url: str, cancel_url: str,
+    ) -> Tuple[str, str, List[Dict[str, Any]], Optional[str], bool]:
+        if not self._client.is_configured:
+            if not self._allow_simulation:
+                raise PayPalCheckoutError("PayPal is not configured in the current environment.")
+            return f"sim_order_{int(self._clock() * 1000)}", "CREATED", [], None, True
+        try:
+            data = self._client.create_order(
+                amount=amount,
+                currency=self._currency,
+                reference_id=request.reference_id,
+                return_url=return_url,
+                cancel_url=cancel_url,
+                is_pay_in_3=request.is_pay_in_3,
+            )
+        except PayPalAPIError as exc:
+            logger.error("PayPal order creation failed: %s (status: %s, details: %s)", exc, getattr(exc, "status_code", None), getattr(exc, "details", None))
+            raise PayPalCheckoutError("Unable to start the PayPal payment. Please try again later.")
+        links = data.get("links", [])
+        approve_url = next((link.get("href") for link in links if link.get("rel") == "approve"), None)
+        return data.get("id"), data.get("status", "CREATED"), links, approve_url, False
+
+    # ---- capture -----------------------------------------------------------------
+
+    def capture_order(self, request: CapturePayPalOrderRequest, current_user: Optional[UserInternal]) -> Dict[str, Any]:
+        if not current_user or not current_user.id:
+            raise AuthenticationFailedError("Authentication required to complete the order.")
+
+        tx = self._authorized_transaction(request.paypal_order_id, current_user)
+        already_completed = bool(tx.order_id)
+        simulated = (
+            not self._client.is_configured and self._allow_simulation
+            and request.paypal_order_id.startswith("sim_")
+        )
+
+        # Capture with PayPal only once: a session already captured (by an earlier attempt or
+        # reported by a webhook) is finalized without asking PayPal to charge again.
+        if not tx.capture_id:
+            # SECURITY: sim_ ids never bypass capture when PayPal is configured.
+            capture_id = f"{SIMULATED_CAPTURE_PREFIX}{request.paypal_order_id}" if simulated else self._capture_and_reconcile(tx)
+            tx = self._finalizer.record_capture(tx, capture_id)
+
+        order = self._finalizer.finalize_captured_transaction(tx, current_user, fallback=request)
+        simulated = tx.capture_id.startswith(SIMULATED_CAPTURE_PREFIX)
+        result = {
+            "success": True,
+            "order_number": order.order_number,
+            "order_id": order.id,
+            "transaction_id": tx.capture_id,
+            "payment_method": getattr(order, "payment_method", None) or payment_method_for(tx, request),
+            "environment": "simulation" if simulated else self._client.environment,
+            "is_simulated": simulated,
+        }
+        if already_completed:
+            result["idempotent"] = True
+        return result
+
+    def _authorized_transaction(self, paypal_order_id: str, user: UserInternal) -> PayPalTransactionORM:
+        tx = self._transactions.get_by_paypal_order_id(paypal_order_id)
+        if not tx:
+            raise PayPalCheckoutError("PayPal transaction not found or not linked to any valid checkout session.")
+        # SECURITY: only the owner may capture; ownerless (legacy) sessions are never claimable.
+        if tx.user_id is None or tx.user_id != user.id:
+            raise PayPalSessionForbiddenError("Unauthorized access: the PayPal session belongs to another user.")
+        return tx
+
+    def _capture_and_reconcile(self, tx: PayPalTransactionORM) -> str:
+        """Capture with PayPal; only a COMPLETED capture matching the snapshot is accepted."""
+        paypal_order_id = tx.paypal_order_id
+        try:
+            data = self._client.capture_order(paypal_order_id)
+        except PayPalAPIError as exc:
+            if not is_already_captured_error(exc):
+                logger.error("PayPal capture failed for order %s: %s (status: %s, details: %s)", paypal_order_id, exc, getattr(exc, "status_code", None), getattr(exc, "details", None))
+                raise PayPalCheckoutError("Unable to complete the PayPal payment. Check your account status or try again.")
+            # Captured earlier (lost response, crash before commit): read the existing capture instead.
+            data = self._order_details(paypal_order_id)
+
+        if data.get("status") != "COMPLETED":
+            logger.warning("PayPal capture status not COMPLETED for %s: %s", paypal_order_id, data.get("status"))
+            raise PayPalCheckoutError(
+                f"PayPal transaction not completed (status: {data.get('status')}). Only the COMPLETED status is considered valid."
+            )
+        return verify_capture(capture_from_order(data), tx)
+
+    def _order_details(self, paypal_order_id: str) -> Dict[str, Any]:
+        try:
+            return self._client.get_order_details(paypal_order_id)
+        except PayPalAPIError as exc:
+            logger.error("PayPal order lookup failed for %s: %s (status: %s)", paypal_order_id, exc, getattr(exc, "status_code", None))
+            raise PayPalCheckoutError("Unable to complete the PayPal payment. Check your account status or try again.")
