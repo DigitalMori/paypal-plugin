@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.controllers.order import OrderController
 from app.core.config import settings
 from app.core.permissions import get_current_user
+from app.core.rate_limit import checkout_limiter
 from app.db.session import get_db
 from app.plugins.paypal.checkout import PayPalCheckoutService
 from app.plugins.paypal.repository import PayPalTransactionRepository
@@ -116,7 +117,11 @@ def get_paypal_webhook_handler(
     )
 
 
-@router.post("/create-order", summary="Create order on PayPal REST API (Sandbox or Production)")
+@router.post(
+    "/create-order",
+    summary="Create order on PayPal REST API (Sandbox or Production)",
+    dependencies=[Depends(checkout_limiter)],
+)
 def create_paypal_order(
     request: Request,
     payload: CreatePayPalOrderRequest,
