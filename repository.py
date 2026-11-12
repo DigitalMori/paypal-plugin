@@ -22,6 +22,19 @@ class PayPalTransactionRepository:
             (PayPalTransactionORM.paypal_order_id == reference) | (PayPalTransactionORM.capture_id == reference)
         ).first()
 
+    def get_by_capture_id(self, capture_id: str) -> Optional[PayPalTransactionORM]:
+        return self.db.query(PayPalTransactionORM).filter(PayPalTransactionORM.capture_id == capture_id).first()
+
+    def lock(self, tx: PayPalTransactionORM) -> PayPalTransactionORM:
+        """Re-read the session under a row lock (SELECT ... FOR UPDATE) until the next commit."""
+        return (
+            self.db.query(PayPalTransactionORM)
+            .filter(PayPalTransactionORM.id == tx.id)
+            .with_for_update()
+            .populate_existing()
+            .one()
+        )
+
     def add(self, tx: PayPalTransactionORM) -> PayPalTransactionORM:
         self.db.add(tx)
         return tx

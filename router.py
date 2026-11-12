@@ -3,7 +3,7 @@
 import logging
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.controllers.order import OrderController
@@ -12,6 +12,7 @@ from app.core.permissions import get_current_user
 from app.core.rate_limit import checkout_limiter
 from app.db.session import get_db
 from app.plugins.paypal.checkout import PayPalCheckoutService
+from app.plugins.paypal.finalizer import PayPalOrderFinalizer
 from app.plugins.paypal.repository import PayPalTransactionRepository
 from app.plugins.paypal.schemas import (  # noqa: F401 (re-exported for existing importers)
     CapturePayPalOrderRequest,
@@ -21,10 +22,12 @@ from app.plugins.paypal.schemas import (  # noqa: F401 (re-exported for existing
 from app.plugins.paypal.service import PayPalClient, paypal_client_from_settings
 from app.plugins.paypal.webhooks import PayPalWebhookHandler
 from app.repositories.order import OrderRepository
+from app.repositories.user import UserRepository
 from app.routes.order import get_order_controller
 from app.schemas.user import UserInternal
 from app.services.checkout import CheckoutQuoteService
 from app.services.store_settings import IStoreSettingsProvider, get_store_settings_provider
+from app.services.user_mapper import UserMapperService
 
 logger = logging.getLogger(__name__)
 
@@ -39,19 +42,6 @@ def get_paypal_client(
         store.get_or_create_settings(),
         default_webhook_id=getattr(settings, "PAYPAL_WEBHOOK_ID", "") or "",
     )
-
-
-def get_optional_current_user(
-    authorization: Optional[str] = Header(None),
-    db: Session = Depends(get_db),
-) -> Optional[UserInternal]:
-    """Dependency helper to optionally resolve the current user if authorization is present."""
-    if not authorization:
-        return None
-    try:
-        return get_current_user(authorization=authorization, db=db)
-    except HTTPException:
-        return None
 
 
 @router.get("/config", response_model=PayPalConfigResponse, summary="Get public PayPal SDK configuration")
@@ -88,19 +78,34 @@ def _same_origin_url(request: Request, candidate: Optional[str], default_path: s
     return f"{base}{path}"
 
 
+def get_paypal_order_finalizer(
+    client: PayPalClient = Depends(get_paypal_client),
+    db: Session = Depends(get_db),
+    order_ctrl: OrderController = Depends(get_order_controller),
+) -> PayPalOrderFinalizer:
+    """The single path that turns a captured PayPal session into an order (capture and webhook)."""
+    orders = OrderRepository(db)
+    return PayPalOrderFinalizer(
+        transactions=PayPalTransactionRepository(db),
+        orders=order_ctrl,
+        order_lookup=orders.get,
+        order_by_payment_reference=orders.find_by_payment_reference,
+        environment=client.environment,
+    )
+
+
 def get_paypal_checkout_service(
     client: PayPalClient = Depends(get_paypal_client),
     store: IStoreSettingsProvider = Depends(get_store_settings_provider),
     db: Session = Depends(get_db),
-    order_ctrl: OrderController = Depends(get_order_controller),
+    finalizer: PayPalOrderFinalizer = Depends(get_paypal_order_finalizer),
 ) -> PayPalCheckoutService:
     """Compose the PayPal checkout use cases for the current request."""
     return PayPalCheckoutService(
         client=client,
         transactions=PayPalTransactionRepository(db),
         quoter=CheckoutQuoteService.for_session(db, store),
-        orders=order_ctrl,
-        order_lookup=OrderRepository(db).get,
+        finalizer=finalizer,
         currency=store.get_or_create_settings().currency or "EUR",
         allow_simulation=bool(settings.DEBUG),
     )
@@ -109,10 +114,19 @@ def get_paypal_checkout_service(
 def get_paypal_webhook_handler(
     client: PayPalClient = Depends(get_paypal_client),
     db: Session = Depends(get_db),
+    finalizer: PayPalOrderFinalizer = Depends(get_paypal_order_finalizer),
 ) -> PayPalWebhookHandler:
+    users = UserRepository(db)
+
+    def load_user(user_id: int) -> Optional[UserInternal]:
+        user = users.get(user_id)
+        return UserMapperService.orm_to_internal(user) if user else None
+
     return PayPalWebhookHandler(
         client=client,
         transactions=PayPalTransactionRepository(db),
+        finalizer=finalizer,
+        user_loader=load_user,
         default_webhook_id=getattr(settings, "PAYPAL_WEBHOOK_ID", "") or "",
     )
 
@@ -126,12 +140,16 @@ def create_paypal_order(
     request: Request,
     payload: CreatePayPalOrderRequest,
     checkout: PayPalCheckoutService = Depends(get_paypal_checkout_service),
-    current_user: Optional[UserInternal] = Depends(get_optional_current_user),
+    current_user: UserInternal = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    """Create a PayPal v2 checkout order with authoritative server-side calculation and immutable session."""
+    """Create a PayPal v2 checkout order with authoritative server-side calculation and immutable session.
+
+    SECURITY: the standard ``get_current_user`` dependency resolves the session from the
+    Authorization header *or* the HttpOnly session cookies, and the session is bound to that user.
+    """
     return checkout.create_order(
         payload,
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
         return_url=_same_origin_url(request, payload.return_url, "/checkout?paypal_return=1"),
         cancel_url=_same_origin_url(request, payload.cancel_url, "/checkout"),
     )
