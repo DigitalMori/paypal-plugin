@@ -6,13 +6,12 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.controllers.order import OrderController
 from app.core.config import settings
 from app.core.permissions import get_current_user
 from app.core.rate_limit import checkout_limiter
 from app.db.session import get_db
 from app.plugins.paypal.checkout import PayPalCheckoutService
-from app.plugins.paypal.finalizer import PayPalOrderFinalizer
+from app.plugins.paypal.finalizer import IOrderPlacement, PayPalOrderFinalizer
 from app.plugins.paypal.repository import PayPalTransactionRepository
 from app.plugins.paypal.schemas import (  # noqa: F401 (re-exported for existing importers)
     CapturePayPalOrderRequest,
@@ -21,11 +20,10 @@ from app.plugins.paypal.schemas import (  # noqa: F401 (re-exported for existing
 )
 from app.plugins.paypal.service import PayPalClient, paypal_client_from_settings
 from app.plugins.paypal.webhooks import PayPalWebhookHandler
-from app.repositories.order import OrderRepository
 from app.repositories.user import UserRepository
 from app.routes.order import get_order_controller
 from app.schemas.user import UserInternal
-from app.services.checkout import CheckoutQuoteService
+from app.core.collaborators import checkout_quote_service_for, order_repository_for
 from app.services.store_settings import IStoreSettingsProvider, get_store_settings_provider
 from app.services.user_mapper import UserMapperService
 
@@ -81,10 +79,10 @@ def _same_origin_url(request: Request, candidate: Optional[str], default_path: s
 def get_paypal_order_finalizer(
     client: PayPalClient = Depends(get_paypal_client),
     db: Session = Depends(get_db),
-    order_ctrl: OrderController = Depends(get_order_controller),
+    order_ctrl: IOrderPlacement = Depends(get_order_controller),
 ) -> PayPalOrderFinalizer:
     """The single path that turns a captured PayPal session into an order (capture and webhook)."""
-    orders = OrderRepository(db)
+    orders = order_repository_for(db)
     return PayPalOrderFinalizer(
         transactions=PayPalTransactionRepository(db),
         orders=order_ctrl,
@@ -104,7 +102,7 @@ def get_paypal_checkout_service(
     return PayPalCheckoutService(
         client=client,
         transactions=PayPalTransactionRepository(db),
-        quoter=CheckoutQuoteService.for_session(db, store),
+        quoter=checkout_quote_service_for(db, store),
         finalizer=finalizer,
         currency=store.get_or_create_settings().currency or "EUR",
         allow_simulation=bool(settings.DEBUG),
