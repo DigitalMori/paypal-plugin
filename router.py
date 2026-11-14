@@ -25,6 +25,7 @@ from app.repositories.user import UserRepository
 from app.routes.order import get_order_controller
 from app.schemas.user import UserInternal
 from app.core.collaborators import checkout_quote_service_for, order_repository_for
+from app.services.purchasing import IPurchasingPolicy, get_purchasing_policy
 from app.services.store_settings import IStoreSettingsProvider, get_store_settings_provider
 from app.services.user_mapper import UserMapperService
 
@@ -140,12 +141,14 @@ def create_paypal_order(
     payload: CreatePayPalOrderRequest,
     checkout: PayPalCheckoutService = Depends(get_paypal_checkout_service),
     current_user: UserInternal = Depends(get_current_user),
+    purchasing_policy: IPurchasingPolicy = Depends(get_purchasing_policy),
 ) -> Dict[str, Any]:
     """Create a PayPal v2 checkout order with authoritative server-side calculation and immutable session.
 
     SECURITY: the standard ``get_current_user`` dependency resolves the session from the
     Authorization header *or* the HttpOnly session cookies, and the session is bound to that user.
     """
+    purchasing_policy.assert_purchases_enabled()
     return checkout.create_order(
         payload,
         user_id=current_user.id,
@@ -163,8 +166,10 @@ def capture_paypal_order(
     payload: CapturePayPalOrderRequest,
     current_user: UserInternal = Depends(get_current_user),
     checkout: PayPalCheckoutService = Depends(get_paypal_checkout_service),
+    purchasing_policy: IPurchasingPolicy = Depends(get_purchasing_policy),
 ) -> Dict[str, Any]:
     """Capture PayPal order, reconcile server-side transaction, and create confirmed customer order."""
+    purchasing_policy.assert_purchases_enabled()
     return checkout.capture_order(payload, current_user)
 
 
