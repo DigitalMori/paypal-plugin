@@ -154,7 +154,11 @@ def create_paypal_order(
     )
 
 
-@router.post("/capture-order", summary="Capture approved PayPal payment and finalize ZenShop order")
+@router.post(
+    "/capture-order",
+    summary="Capture approved PayPal payment and finalize ZenShop order",
+    dependencies=[Depends(checkout_limiter)],
+)
 def capture_paypal_order(
     payload: CapturePayPalOrderRequest,
     current_user: UserInternal = Depends(get_current_user),

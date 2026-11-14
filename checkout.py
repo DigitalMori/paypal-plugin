@@ -40,7 +40,7 @@ MINIMUM_CHARGE = 0.01
 
 
 class ICheckoutQuoter(Protocol):
-    def quote(self, items: Any, discount_codes: Any = None) -> CheckoutQuote: ...
+    def quote(self, items: Any, discount_codes: Any = None, user_id: Optional[int] = None) -> CheckoutQuote: ...
 
 
 class PayPalCheckoutService:
@@ -76,7 +76,7 @@ class PayPalCheckoutService:
         # anyone who learns the PayPal order id.
         if not user_id:
             raise AuthenticationFailedError("Authentication required to start a PayPal payment.")
-        quote = self._quoter.quote(request.items or [], request.discount_codes)
+        quote = self._quoter.quote(request.items or [], request.discount_codes, user_id=user_id)
         amount = max(MINIMUM_CHARGE, quote.total)
         order_id, order_status, links, approve_url, simulated = self._start_provider_order(
             amount, request, return_url, cancel_url
