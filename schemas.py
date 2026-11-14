@@ -15,29 +15,29 @@ class PayPalConfigResponse(BaseModel):
 
 
 class PayPalShippingInfo(BaseModel):
-    shipping_address: Optional[str] = None
-    shipping_city: Optional[str] = None
-    shipping_postal_code: Optional[str] = None
-    shipping_name: Optional[str] = None
-    shipping_phone: Optional[str] = None
-    shipping_email: Optional[str] = None
+    shipping_address: Optional[str] = Field(default=None, max_length=300)
+    shipping_city: Optional[str] = Field(default=None, max_length=120)
+    shipping_postal_code: Optional[str] = Field(default=None, max_length=30)
+    shipping_name: Optional[str] = Field(default=None, max_length=150)
+    shipping_phone: Optional[str] = Field(default=None, max_length=40)
+    shipping_email: Optional[str] = Field(default=None, max_length=254)
 
 
 class CreatePayPalOrderRequest(PayPalShippingInfo):
-    items: Optional[List[CreateOrderItemPayload]] = None
-    amount: Optional[float] = Field(default=None, description="Client amount hint (overridden by server calculation if items provided)")
-    currency: Optional[str] = "EUR"
-    reference_id: Optional[str] = None
-    discount_codes: Optional[List[str]] = None
-    customer_notes: Optional[str] = None
+    items: Optional[List[CreateOrderItemPayload]] = Field(default=None, max_length=200)
+    amount: Optional[float] = Field(default=None, ge=0, description="Client amount hint (overridden by server calculation if items provided)")
+    currency: Optional[str] = Field(default="EUR", max_length=10)
+    reference_id: Optional[str] = Field(default=None, max_length=128)
+    discount_codes: Optional[List[str]] = Field(default=None, max_length=20)
+    customer_notes: Optional[str] = Field(default=None, max_length=2000)
     is_pay_in_3: bool = Field(default=False, description="Flag indicating 3-installment payment option")
-    return_url: Optional[str] = None
-    cancel_url: Optional[str] = None
+    return_url: Optional[str] = Field(default=None, max_length=500)
+    cancel_url: Optional[str] = Field(default=None, max_length=500)
 
 
 class CapturePayPalOrderRequest(PayPalShippingInfo):
-    paypal_order_id: str
-    items: Optional[List[CreateOrderItemPayload]] = None
-    discount_codes: Optional[List[str]] = None
-    customer_notes: Optional[str] = None
+    paypal_order_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    items: Optional[List[CreateOrderItemPayload]] = Field(default=None, max_length=200)
+    discount_codes: Optional[List[str]] = Field(default=None, max_length=20)
+    customer_notes: Optional[str] = Field(default=None, max_length=2000)
     is_pay_in_3: bool = False
