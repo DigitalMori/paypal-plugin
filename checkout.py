@@ -14,9 +14,10 @@ Security invariants:
 
 import logging
 import time
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
-from app.core.exceptions import AuthenticationFailedError
+from app.core.exceptions import AuthenticationFailedError, BusinessRuleViolationError, DomainValidationError
 from app.plugins.paypal.errors import PayPalCheckoutError, PayPalSessionForbiddenError
 from app.plugins.paypal.finalizer import (  # noqa: F401 (IOrderPlacement re-exported for importers)
     _SHIPPING_FIELDS,
@@ -147,6 +148,23 @@ class PayPalCheckoutService:
         # Capture with PayPal only once: a session already captured (by an earlier attempt or
         # reported by a webhook) is finalized without asking PayPal to charge again.
         if not tx.capture_id:
+            # Re-validate stock and discount eligibility before charging PayPal to avoid
+            # capturing funds when an item or discount was exhausted after create_order.
+            if tx.cart_items and self._quoter is not None:
+                snapshot_items = [
+                    SimpleNamespace(
+                        product_id=item["product_id"],
+                        variant_id=item.get("variant_id"),
+                        size_value=item.get("size_value"),
+                        quantity=item["quantity"],
+                    )
+                    for item in tx.cart_items
+                ]
+                try:
+                    self._quoter.quote(snapshot_items, tx.discount_codes or None, user_id=current_user.id)
+                except (DomainValidationError, BusinessRuleViolationError) as exc:
+                    raise PayPalCheckoutError(str(exc)) from exc
+
             # SECURITY: sim_ ids never bypass capture when PayPal is configured.
             capture_id = f"{SIMULATED_CAPTURE_PREFIX}{request.paypal_order_id}" if simulated else self._capture_and_reconcile(tx)
             tx = self._finalizer.record_capture(tx, capture_id)
