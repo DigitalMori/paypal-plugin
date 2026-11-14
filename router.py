@@ -1,5 +1,6 @@
 """FastAPI Router for the PayPal plugin: HTTP adapter over the checkout and webhook services."""
 
+import json
 import logging
 from typing import Any, Dict, Optional
 
@@ -8,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.permissions import get_current_user
-from app.core.rate_limit import checkout_limiter
+from app.core.rate_limit import InMemoryRateLimiter, checkout_limiter
 from app.db.session import get_db
 from app.plugins.paypal.checkout import PayPalCheckoutService
 from app.plugins.paypal.finalizer import IOrderPlacement, PayPalOrderFinalizer
@@ -153,7 +154,11 @@ def create_paypal_order(
     )
 
 
-@router.post("/capture-order", summary="Capture approved PayPal payment and finalize ZenShop order")
+@router.post(
+    "/capture-order",
+    summary="Capture approved PayPal payment and finalize ZenShop order",
+    dependencies=[Depends(checkout_limiter)],
+)
 def capture_paypal_order(
     payload: CapturePayPalOrderRequest,
     current_user: UserInternal = Depends(get_current_user),
@@ -163,14 +168,34 @@ def capture_paypal_order(
     return checkout.capture_order(payload, current_user)
 
 
-@router.post("/webhook", summary="Receive and verify signed PayPal webhook notifications")
+MAX_WEBHOOK_BODY_BYTES = 1024 * 1024  # 1 MB
+paypal_webhook_limiter = InMemoryRateLimiter(requests_limit=120, window_seconds=60, name="paypal_webhook")
+
+
+@router.post(
+    "/webhook",
+    summary="Receive and verify signed PayPal webhook notifications",
+    dependencies=[Depends(paypal_webhook_limiter)],
+)
 async def handle_paypal_webhook(
     request: Request,
     handler: PayPalWebhookHandler = Depends(get_paypal_webhook_handler),
 ) -> Dict[str, Any]:
     """Verify cryptographically signed PayPal webhooks and idempotently update transaction state."""
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_WEBHOOK_BODY_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Webhook payload exceeds maximum allowed size.",
+        )
+    raw_body = await request.body()
+    if len(raw_body) > MAX_WEBHOOK_BODY_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Webhook payload exceeds maximum allowed size.",
+        )
     try:
-        body_json = await request.json()
+        body_json = json.loads(raw_body)
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
