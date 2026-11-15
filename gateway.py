@@ -123,13 +123,25 @@ class PayPalPaymentGateway(PaymentGateway, WebhookVerifiable, RefundableGateway)
                 return event_data
             raise ValueError("Invalid webhook signature.")
 
-        webhook_id = client.webhook_id or "webhook_id"
+        webhook_id = client.webhook_id
+        if not webhook_id:
+            raise ValueError("PayPal webhook ID is not configured.")
+        try:
+            sig_headers = json.loads(signature) if signature.lstrip().startswith("{") else None
+        except Exception:
+            sig_headers = None
+        if not isinstance(sig_headers, dict) or not all(
+            sig_headers.get(k)
+            for k in ("transmission_id", "transmission_time", "cert_url", "auth_algo", "transmission_sig")
+        ):
+            raise ValueError("PayPal webhook verification requires full transmission headers.")
+
         if not client.verify_webhook_signature(
-            transmission_id="webhook_trans_id",
-            transmission_time="webhook_time",
-            cert_url="https://api.paypal.com/cert",
-            auth_algo="SHA256withRSA",
-            transmission_sig=signature,
+            transmission_id=sig_headers["transmission_id"],
+            transmission_time=sig_headers["transmission_time"],
+            cert_url=sig_headers["cert_url"],
+            auth_algo=sig_headers["auth_algo"],
+            transmission_sig=sig_headers["transmission_sig"],
             webhook_id=webhook_id,
             webhook_event=event_data,
         ):

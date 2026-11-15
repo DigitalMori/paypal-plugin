@@ -188,8 +188,9 @@ class PayPalClient:
 
     def capture_order(self, paypal_order_id: str) -> Dict[str, Any]:
         """Capture payment for an approved PayPal order."""
+        from urllib.parse import quote
         token = self.get_access_token()
-        url = f"{self.base_url}/v2/checkout/orders/{paypal_order_id}/capture"
+        url = f"{self.base_url}/v2/checkout/orders/{quote(str(paypal_order_id), safe='')}/capture"
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
@@ -213,8 +214,9 @@ class PayPalClient:
 
     def get_order_details(self, paypal_order_id: str) -> Dict[str, Any]:
         """Retrieve details of an existing PayPal order."""
+        from urllib.parse import quote
         token = self.get_access_token()
-        url = f"{self.base_url}/v2/checkout/orders/{paypal_order_id}"
+        url = f"{self.base_url}/v2/checkout/orders/{quote(str(paypal_order_id), safe='')}"
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
@@ -236,8 +238,9 @@ class PayPalClient:
 
     def refund_capture(self, capture_id: str, amount: Optional[float] = None, currency: str = "EUR") -> Dict[str, Any]:
         """Refund a captured payment transaction."""
+        from urllib.parse import quote
         token = self.get_access_token()
-        url = f"{self.base_url}/v2/payments/captures/{capture_id}/refund"
+        url = f"{self.base_url}/v2/payments/captures/{quote(str(capture_id), safe='')}/refund"
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",

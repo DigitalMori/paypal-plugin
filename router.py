@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.permissions import get_current_user
+from app.core.permissions import get_storefront_user
 from app.core.rate_limit import InMemoryRateLimiter, checkout_limiter
 from app.db.session import get_db
 from app.plugins.paypal.checkout import PayPalCheckoutService
@@ -140,7 +140,7 @@ def create_paypal_order(
     request: Request,
     payload: CreatePayPalOrderRequest,
     checkout: PayPalCheckoutService = Depends(get_paypal_checkout_service),
-    current_user: UserInternal = Depends(get_current_user),
+    current_user: UserInternal = Depends(get_storefront_user),
     purchasing_policy: IPurchasingPolicy = Depends(get_purchasing_policy),
 ) -> Dict[str, Any]:
     """Create a PayPal v2 checkout order with authoritative server-side calculation and immutable session.
@@ -164,7 +164,7 @@ def create_paypal_order(
 )
 def capture_paypal_order(
     payload: CapturePayPalOrderRequest,
-    current_user: UserInternal = Depends(get_current_user),
+    current_user: UserInternal = Depends(get_storefront_user),
     checkout: PayPalCheckoutService = Depends(get_paypal_checkout_service),
     purchasing_policy: IPurchasingPolicy = Depends(get_purchasing_policy),
 ) -> Dict[str, Any]:

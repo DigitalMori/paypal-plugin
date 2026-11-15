@@ -117,6 +117,8 @@ class PayPalOrderFinalizer:
                 )
         except Exception as exc:
             logger.error("Internal order registration failed after PayPal capture %s: %s", tx.capture_id, exc, exc_info=True)
+            tx.status = "REFUND_PENDING"
+            self._transactions.commit()
             raise PayPalCheckoutError("An error occurred while recording the order.")
         return new_order
 
@@ -143,6 +145,6 @@ class PayPalOrderFinalizer:
             **{field: shipping.get(field) or getattr(fallback, field, None) for field in _SHIPPING_FIELDS},
             payment_method=payment_method_for(tx, fallback),
             payment_reference=tx.capture_id,
-            discount_codes=tx.discount_codes or getattr(fallback, "discount_codes", None),
+            discount_codes=tx.discount_codes or None,
             customer_notes=f"{prefix} {notes}".strip(),
         )
