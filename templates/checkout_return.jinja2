@@ -10,7 +10,7 @@
                         showStorefrontToast({{ _('Confirming PayPal payment...') | tojson }}, true);
                     }
 
-                    const customerToken = localStorage.getItem('zenshop_customer_token') || (document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/) || [])[1];
+                    const customerToken = (document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/) || [])[1];
                     const headers = { 'Content-Type': 'application/json' };
                     if (customerToken) {
                         headers['Authorization'] = `Bearer ${customerToken}`;

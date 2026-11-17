@@ -48,7 +48,7 @@
 
         function getAuthToken() {
             var match = document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/);
-            return match ? match[1] : (localStorage.getItem('zenshop_customer_token') || '');
+            return match ? match[1] : '';
         }
 
         function getCart() {
