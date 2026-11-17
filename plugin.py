@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import Any, Callable, Dict, List, Optional
 from fastapi import APIRouter
 from sqlalchemy.orm import Session
 from app.core.i18n import N_
@@ -26,6 +26,15 @@ def _load_button_widget_content() -> str:
     if _BUTTON_TEMPLATE_PATH.exists():
         return _BUTTON_TEMPLATE_PATH.read_text(encoding="utf-8")
     return ""
+
+
+def _load_store_settings(session: Optional[Session]) -> Any:
+    """Default settings loader: through ``session`` when given, else in a short unit of work."""
+    if session is not None:
+        from app.services.store_settings import store_settings_for
+        return store_settings_for(session).get_or_create_settings()
+    from app.core.collaborators import load_store_settings
+    return load_store_settings()
 
 
 class PayPalPlugin(BasePlugin):
@@ -78,20 +87,14 @@ class PayPalPlugin(BasePlugin):
             }
         ]
 
+    def __init__(self, settings_loader: Optional[Callable[[Optional[Session]], Any]] = None):
+        """``settings_loader(session)`` returns the store settings (``session`` None: its own short unit of work)."""
+        super().__init__()
+        self._settings_loader = settings_loader or _load_store_settings
+
     def _create_paypal_client(self, session: Optional[Session] = None) -> PayPalClient:
         """Helper factory returning PayPalClient initialized with current store settings."""
-        from app.db.session import SessionLocal
-        from app.services.store_settings import store_settings_for
-
-        close_session = False
-        if session is None:
-            session = SessionLocal()
-            close_session = True
-        try:
-            return paypal_client_from_settings(store_settings_for(session).get_or_create_settings())
-        finally:
-            if close_session:
-                session.close()
+        return paypal_client_from_settings(self._settings_loader(session))
 
     def get_custom_layout_widgets(self) -> List[Dict[str, Any]]:
         return [
