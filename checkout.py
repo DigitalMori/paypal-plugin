@@ -17,6 +17,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
+from app.core.delivery_methods import DeliveryMethod
 from app.core.exceptions import AuthenticationFailedError, BusinessRuleViolationError, DomainValidationError
 from app.plugins.paypal.errors import PayPalCheckoutError, PayPalSessionForbiddenError
 from app.plugins.paypal.finalizer import (  # noqa: F401 (IOrderPlacement re-exported for importers)
@@ -41,7 +42,10 @@ MINIMUM_CHARGE = 0.01
 
 
 class ICheckoutQuoter(Protocol):
-    def quote(self, items: Any, discount_codes: Any = None, user_id: Optional[int] = None) -> CheckoutQuote: ...
+    def quote(
+        self, items: Any, discount_codes: Any = None, user_id: Optional[int] = None,
+        delivery_method: DeliveryMethod = DeliveryMethod.SHIPPING,
+    ) -> CheckoutQuote: ...
 
 
 class PayPalCheckoutService:
@@ -77,7 +81,10 @@ class PayPalCheckoutService:
         # anyone who learns the PayPal order id.
         if not user_id:
             raise AuthenticationFailedError("Authentication required to start a PayPal payment.")
-        quote = self._quoter.quote(request.items or [], request.discount_codes, user_id=user_id)
+        quote = self._quoter.quote(
+            request.items or [], request.discount_codes, user_id=user_id,
+            delivery_method=DeliveryMethod.coerce(request.delivery_method),
+        )
         amount = max(MINIMUM_CHARGE, quote.total)
         order_id, order_status, links, approve_url, simulated = self._start_provider_order(
             amount, request, return_url, cancel_url
@@ -90,7 +97,7 @@ class PayPalCheckoutService:
             currency=self._currency,
             status="CREATED",
             cart_items=[line.snapshot() for line in quote.lines],
-            shipping_info={field: getattr(request, field) for field in _SHIPPING_FIELDS},
+            shipping_info=request.model_dump(mode="json", include=set(_SHIPPING_FIELDS)),
             discount_codes=request.discount_codes or [],
             customer_notes=request.customer_notes,
             is_pay_in_3=request.is_pay_in_3,
@@ -161,7 +168,10 @@ class PayPalCheckoutService:
                     for item in tx.cart_items
                 ]
                 try:
-                    self._quoter.quote(snapshot_items, tx.discount_codes or None, user_id=current_user.id)
+                    self._quoter.quote(
+                        snapshot_items, tx.discount_codes or None, user_id=current_user.id,
+                        delivery_method=DeliveryMethod.coerce((getattr(tx, "shipping_info", None) or {}).get("delivery_method")),
+                    )
                 except (DomainValidationError, BusinessRuleViolationError) as exc:
                     raise PayPalCheckoutError(str(exc)) from exc
 

@@ -4,6 +4,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
+from app.core.delivery_methods import DeliveryMethod
 from app.schemas.order import CreateOrderItemPayload
 
 
@@ -15,6 +16,7 @@ class PayPalConfigResponse(BaseModel):
 
 
 class PayPalShippingInfo(BaseModel):
+    delivery_method: Optional[DeliveryMethod] = Field(default=None, description="Courier shipping (default) or store pickup")
     shipping_address: Optional[str] = Field(default=None, max_length=300)
     shipping_city: Optional[str] = Field(default=None, max_length=120)
     shipping_postal_code: Optional[str] = Field(default=None, max_length=30)

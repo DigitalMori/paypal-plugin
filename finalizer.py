@@ -22,7 +22,7 @@ STATUS_CAPTURED = "CAPTURED"    # money taken by PayPal, ZenShop order not yet c
 STATUS_COMPLETED = "COMPLETED"  # money taken and order created (tx.order_id is set)
 SIMULATED_CAPTURE_PREFIX = "sim_tx_"
 _SHIPPING_FIELDS = (
-    "shipping_address", "shipping_city", "shipping_postal_code",
+    "delivery_method", "shipping_address", "shipping_city", "shipping_postal_code",
     "shipping_name", "shipping_phone", "shipping_email",
 )
 

@@ -31,6 +31,7 @@
                             body: JSON.stringify({
                                 paypal_order_id: token,
                                 items: items,
+                                delivery_method: pending.delivery_method || undefined,
                                 shipping_address: pending.shipping_address,
                                 shipping_city: pending.shipping_city,
                                 shipping_postal_code: pending.shipping_postal_code,
