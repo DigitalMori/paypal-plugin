@@ -28,6 +28,7 @@ from app.core.collaborators import checkout_quote_service_for, order_repository_
 from app.services.purchasing import IPurchasingPolicy, get_purchasing_policy
 from app.services.store_settings import IStoreSettingsProvider, get_store_settings_provider
 from app.services.user_mapper import UserMapperService
+from app.services.auth.email_verification import ensure_email_verified
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,7 @@ def create_paypal_order(
     Authorization header *or* the HttpOnly session cookies, and the session is bound to that user.
     """
     purchasing_policy.assert_purchases_enabled()
+    ensure_email_verified(current_user)  # before the payment: the order itself would be refused after capture
     return checkout.create_order(
         payload,
         user_id=current_user.id,
