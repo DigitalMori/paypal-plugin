@@ -24,7 +24,21 @@ SIMULATED_CAPTURE_PREFIX = "sim_tx_"
 _SHIPPING_FIELDS = (
     "delivery_method", "shipping_address", "shipping_city", "shipping_postal_code",
     "shipping_name", "shipping_phone", "shipping_email",
+    "billing_same_as_shipping", "billing_name", "billing_address", "billing_city", "billing_postal_code",
 )
+
+
+
+def _delivery_fields(saved: dict, fallback: Any) -> dict:
+    """Shipping/billing fields stored at create time, else the capture request's; a saved False is kept."""
+    fields = {}
+    for field in _SHIPPING_FIELDS:
+        value = saved.get(field)
+        if value is None or value == "":
+            value = getattr(fallback, field, None)
+        if value is not None:
+            fields[field] = value
+    return fields
 
 
 class IOrderPlacement(Protocol):
@@ -142,7 +156,7 @@ class PayPalOrderFinalizer:
         shipping = tx.shipping_info or {}
         return CreateOrderPayload(
             items=items,
-            **{field: shipping.get(field) or getattr(fallback, field, None) for field in _SHIPPING_FIELDS},
+            **_delivery_fields(shipping, fallback),
             payment_method=payment_method_for(tx, fallback),
             payment_reference=tx.capture_id,
             discount_codes=tx.discount_codes or None,

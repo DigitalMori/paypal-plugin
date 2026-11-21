@@ -38,6 +38,11 @@
                                 shipping_name: pending.shipping_name,
                                 shipping_phone: pending.shipping_phone,
                                 shipping_email: pending.shipping_email,
+                                billing_same_as_shipping: pending.billing_same_as_shipping !== false,
+                                billing_name: pending.billing_name,
+                                billing_address: pending.billing_address,
+                                billing_city: pending.billing_city,
+                                billing_postal_code: pending.billing_postal_code,
                                 discount_codes: pending.discount_codes,
                             })
                         });

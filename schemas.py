@@ -23,6 +23,11 @@ class PayPalShippingInfo(BaseModel):
     shipping_name: Optional[str] = Field(default=None, max_length=150)
     shipping_phone: Optional[str] = Field(default=None, max_length=40)
     shipping_email: Optional[str] = Field(default=None, max_length=254)
+    billing_same_as_shipping: bool = Field(default=True, description="False when the customer entered a different billing address")
+    billing_name: Optional[str] = Field(default=None, max_length=150)
+    billing_address: Optional[str] = Field(default=None, max_length=300)
+    billing_city: Optional[str] = Field(default=None, max_length=120)
+    billing_postal_code: Optional[str] = Field(default=None, max_length=30)
 
 
 class CreatePayPalOrderRequest(PayPalShippingInfo):
