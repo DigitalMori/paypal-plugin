@@ -10,11 +10,40 @@ import time
 from typing import Dict, Any, Optional
 import httpx
 
+from decimal import Decimal
+
+from app.core.currencies import get_currency
+
 logger = logging.getLogger(__name__)
 
 
 SANDBOX_BASE_URL = "https://api-m.sandbox.paypal.com"
 PRODUCTION_BASE_URL = "https://api-m.paypal.com"
+
+
+# Currencies PayPal accepts for checkout payments (developer.paypal.com/api/rest/reference/currency-codes).
+# HUF, JPY and TWD do not support decimals.
+PAYPAL_CURRENCIES = frozenset({
+    "AUD", "BRL", "CAD", "CNY", "CZK", "DKK", "EUR", "HKD", "HUF", "ILS", "JPY", "MYR", "MXN", "TWD",
+    "NZD", "NOK", "PHP", "PLN", "GBP", "SGD", "SEK", "CHF", "THB", "USD",
+})
+PAYPAL_DECIMALS = {"HUF": 0, "JPY": 0, "TWD": 0}
+
+
+def paypal_decimals(currency: str) -> int:
+    code = (currency or "").upper()
+    return PAYPAL_DECIMALS.get(code, get_currency(code).minor_units)
+
+
+def minimum_charge(currency: str) -> Decimal:
+    """Smallest chargeable amount: one minor unit in PayPal's precision for ``currency``."""
+    return Decimal(1).scaleb(-paypal_decimals(currency))
+
+
+def format_paypal_amount(amount: Any, currency: str) -> str:
+    """Amount string in the precision PayPal requires for ``currency`` ("12.50", "1250" for JPY/HUF)."""
+    from decimal import ROUND_HALF_UP
+    return f"{Decimal(str(amount)).quantize(minimum_charge(currency), rounding=ROUND_HALF_UP):f}"
 
 
 class PayPalAPIError(Exception):
@@ -137,7 +166,7 @@ class PayPalClient:
             "Prefer": "return=representation",
         }
 
-        formatted_amount = f"{max(0.01, float(amount)):.2f}"
+        formatted_amount = format_paypal_amount(max(Decimal(str(amount)), minimum_charge(currency)), currency)
         ref = reference_id or f"ORD-{int(time.time() * 1000)}"
 
         experience_context: Dict[str, Any] = {
@@ -236,9 +265,31 @@ class PayPalClient:
 
         return res.json()
 
-    def refund_capture(self, capture_id: str, amount: Optional[float] = None, currency: str = "EUR") -> Dict[str, Any]:
-        """Refund a captured payment transaction."""
+    def get_capture(self, capture_id: str) -> Dict[str, Any]:
+        """Details of a captured payment (amount and currency it was charged in)."""
         from urllib.parse import quote
+        token = self.get_access_token()
+        url = f"{self.base_url}/v2/payments/captures/{quote(str(capture_id), safe='')}"
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.get(url, headers={"Authorization": f"Bearer {token}"})
+        except Exception as exc:
+            raise PayPalAPIError(f"Network error while reading the PayPal capture: {exc}")
+        if res.status_code != 200:
+            raise PayPalAPIError(f"PayPal capture lookup failed (HTTP {res.status_code}): {res.text}", status_code=res.status_code)
+        return res.json()
+
+    def refund_capture(self, capture_id: str, amount: Optional[float] = None, currency: Optional[str] = None) -> Dict[str, Any]:
+        """Refund a captured payment transaction.
+
+        A partial ``amount`` is in the currency the capture was charged in; when ``currency`` is not
+        given it is read from the capture, so a converted payment is never refunded in the wrong currency.
+        """
+        from urllib.parse import quote
+        if amount is not None and amount > 0 and not currency:
+            currency = ((self.get_capture(capture_id).get("amount") or {}).get("currency_code") or "")
+            if not currency:
+                raise PayPalAPIError("Unable to determine the currency of the PayPal capture to refund.")
         token = self.get_access_token()
         url = f"{self.base_url}/v2/payments/captures/{quote(str(capture_id), safe='')}/refund"
         headers = {
@@ -248,8 +299,8 @@ class PayPalClient:
         payload: Dict[str, Any] = {}
         if amount is not None and amount > 0:
             payload["amount"] = {
-                "value": f"{amount:.2f}",
-                "currency_code": currency.upper(),
+                "value": format_paypal_amount(amount, str(currency)),
+                "currency_code": str(currency).upper(),
             }
 
         try:

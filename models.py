@@ -25,8 +25,14 @@ class PayPalTransactionORM(Base):
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     paypal_order_id = Column(String(100), unique=True, nullable=False, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    # What PayPal charges: ``amount`` in ``currency`` (the customer's presentment currency).
     amount = Column(Float, nullable=False)
     currency = Column(String(10), nullable=False, default="EUR")
+    # Authoritative store-currency total and the rate used (``amount = base_amount * exchange_rate``).
+    # NULL on sessions created before multi-currency: ``amount`` was then already in the base currency.
+    base_amount = Column(Float, nullable=True)
+    base_currency = Column(String(3), nullable=True)
+    exchange_rate = Column(Float, nullable=True)
     status = Column(String(50), nullable=False, default="CREATED")  # "CREATED", "COMPLETED", "FAILED"
     cart_items = Column(JSON, nullable=False, default=list)
     shipping_info = Column(JSON, nullable=True, default=dict)

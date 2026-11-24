@@ -13,32 +13,22 @@ from typing import Any, Callable, Optional, Protocol
 from app.plugins.paypal.errors import PayPalCheckoutError
 from app.plugins.paypal.models import PayPalTransactionORM
 from app.plugins.paypal.reconciliation import AMOUNT_TOLERANCE
-from app.schemas.order import CreateOrderItemPayload, CreateOrderPayload
+from app.schemas.order import CreateOrderPayload
 from app.schemas.user import UserInternal
+from app.services.checkout.payment_session import (
+    SHIPPING_FIELDS as _SHIPPING_FIELDS,
+    base_amount_of,
+    delivery_fields as _delivery_fields,
+    order_charge_of,
+    order_items_from_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
 STATUS_CAPTURED = "CAPTURED"    # money taken by PayPal, ZenShop order not yet created
 STATUS_COMPLETED = "COMPLETED"  # money taken and order created (tx.order_id is set)
 SIMULATED_CAPTURE_PREFIX = "sim_tx_"
-_SHIPPING_FIELDS = (
-    "delivery_method", "shipping_address", "shipping_city", "shipping_postal_code",
-    "shipping_name", "shipping_phone", "shipping_email",
-    "billing_same_as_shipping", "billing_name", "billing_address", "billing_city", "billing_postal_code",
-)
-
-
-
-def _delivery_fields(saved: dict, fallback: Any) -> dict:
-    """Shipping/billing fields stored at create time, else the capture request's; a saved False is kept."""
-    fields = {}
-    for field in _SHIPPING_FIELDS:
-        value = saved.get(field)
-        if value is None or value == "":
-            value = getattr(fallback, field, None)
-        if value is not None:
-            fields[field] = value
-    return fields
+__all__ = ["_SHIPPING_FIELDS", "_delivery_fields"]  # re-exported for existing importers
 
 
 class IOrderPlacement(Protocol):
@@ -119,10 +109,11 @@ class PayPalOrderFinalizer:
         payload = self._order_payload(tx, fallback)
         try:
             new_order = self._orders.create_order(payload=payload, current_user=user, trusted_payment=True)
-            # SECURITY: mark as processing only when the order total matches the captured amount;
-            # otherwise leave it pending for manual review instead of shipping unpaid goods.
+            # SECURITY: mark as processing only when the order total matches the captured amount
+            # (compared in the base currency the order is priced in); otherwise leave it pending
+            # for manual review instead of shipping unpaid goods.
             order_total = float(getattr(new_order, "total_amount", 0.0) or 0.0)
-            if abs(order_total - float(tx.amount)) <= AMOUNT_TOLERANCE:
+            if abs(order_total - base_amount_of(tx)) <= AMOUNT_TOLERANCE:
                 self._orders.update_status(order_id=new_order.id, new_status="processing", current_user=user)
             else:
                 logger.error(
@@ -140,16 +131,7 @@ class PayPalOrderFinalizer:
         # SECURITY: lines come exclusively from the snapshot taken at session creation.
         if not tx.cart_items:
             raise PayPalCheckoutError("No items linked to the PayPal transaction.")
-        items = [
-            CreateOrderItemPayload(
-                product_id=it["product_id"],
-                quantity=it["quantity"],
-                variant_id=it.get("variant_id"),
-                variant_name=it.get("variant_name"),
-                size_value=it.get("size_value"),
-            )
-            for it in tx.cart_items
-        ]
+        items = order_items_from_snapshot(tx.cart_items)
         simulated = tx.capture_id.startswith(SIMULATED_CAPTURE_PREFIX)
         notes = tx.customer_notes or getattr(fallback, "customer_notes", None) or ""
         prefix = "[Simulation]" if simulated else f"[PayPal TxID: {tx.capture_id} ({self._environment.upper()})]"
@@ -161,4 +143,5 @@ class PayPalOrderFinalizer:
             payment_reference=tx.capture_id,
             discount_codes=tx.discount_codes or None,
             customer_notes=f"{prefix} {notes}".strip(),
+            charge=order_charge_of(tx),
         )

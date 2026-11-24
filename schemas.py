@@ -13,6 +13,7 @@ class PayPalConfigResponse(BaseModel):
     client_id: str
     environment: str
     currency: str
+    supported_currencies: List[str] = Field(default_factory=list)
 
 
 class PayPalShippingInfo(BaseModel):
@@ -33,7 +34,10 @@ class PayPalShippingInfo(BaseModel):
 class CreatePayPalOrderRequest(PayPalShippingInfo):
     items: Optional[List[CreateOrderItemPayload]] = Field(default=None, max_length=200)
     amount: Optional[float] = Field(default=None, ge=0, description="Client amount hint (overridden by server calculation if items provided)")
-    currency: Optional[str] = Field(default="EUR", max_length=10)
+    currency: Optional[str] = Field(
+        default=None, max_length=10,
+        description="Currency the customer wants to pay in; honoured only when enabled by the store and supported by PayPal",
+    )
     reference_id: Optional[str] = Field(default=None, max_length=128)
     discount_codes: Optional[List[str]] = Field(default=None, max_length=20)
     customer_notes: Optional[str] = Field(default=None, max_length=2000)

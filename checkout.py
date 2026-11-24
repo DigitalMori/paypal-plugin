@@ -2,7 +2,9 @@
 
 Security invariants:
 - every session is owned by the authenticated user who started it; it can never be claimed later;
-- the charged amount and currency are computed server-side and snapshotted on the transaction;
+- the charged amount and currency are computed server-side and snapshotted on the transaction: the
+  base-currency total comes from the quote, the customer's currency is only a *request* that the
+  presentment policy honours with a server-side exchange rate (or falls back to the base currency);
 - only a COMPLETED capture whose amount and currency match the snapshot creates an order
   (``reconciliation``), and the order is created at most once (``PayPalOrderFinalizer``), whether the
   browser capture or the webhook gets there first;
@@ -32,9 +34,10 @@ from app.plugins.paypal.models import PayPalTransactionORM
 from app.plugins.paypal.reconciliation import AMOUNT_TOLERANCE, capture_from_order, is_already_captured_error, verify_capture  # noqa: F401
 from app.plugins.paypal.repository import PayPalTransactionRepository
 from app.plugins.paypal.schemas import CapturePayPalOrderRequest, CreatePayPalOrderRequest
-from app.plugins.paypal.service import PayPalAPIError, PayPalClient
+from app.plugins.paypal.service import PAYPAL_CURRENCIES, PAYPAL_DECIMALS, PayPalAPIError, PayPalClient, minimum_charge
 from app.schemas.user import UserInternal
 from app.services.checkout import CheckoutQuote
+from app.services.currency.presentment import ChargeQuote
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +51,25 @@ class ICheckoutQuoter(Protocol):
     ) -> CheckoutQuote: ...
 
 
+class IChargeQuoter(Protocol):
+    """Converts the base-currency total into the currency the customer pays in (DIP)."""
+
+    def charge(self, base_amount: Any, requested: Optional[str], accepted: Any = None, decimals: Any = None) -> ChargeQuote: ...
+
+
+class _BaseCurrencyOnly:
+    """Charge quoter without conversion: everything is charged in the store currency."""
+
+    def __init__(self, currency: str):
+        self._currency = currency
+
+    def charge(self, base_amount: Any, requested: Optional[str], accepted: Any = None, decimals: Any = None) -> ChargeQuote:
+        from decimal import Decimal
+        from app.core.currencies import quantize
+        value = quantize(base_amount, self._currency)
+        return ChargeQuote(value, self._currency, value, self._currency, Decimal(1))
+
+
 class PayPalCheckoutService:
     def __init__(
         self,
@@ -58,13 +80,15 @@ class PayPalCheckoutService:
         currency: str,
         allow_simulation: bool,
         clock: Callable[[], float] = time.time,
+        charges: Optional[IChargeQuoter] = None,
     ):
         self._client = client
         self._transactions = transactions
         self._quoter = quoter
         self._finalizer = finalizer
-        # SECURITY: always the store's configured currency; a client-supplied one is ignored.
+        # The store base currency; a client-requested currency is honoured only through ``charges``.
         self._currency = (currency or "EUR").upper()
+        self._charges: IChargeQuoter = charges or _BaseCurrencyOnly(self._currency)
         self._allow_simulation = allow_simulation
         self._clock = clock
 
@@ -85,16 +109,20 @@ class PayPalCheckoutService:
             request.items or [], request.discount_codes, user_id=user_id,
             delivery_method=DeliveryMethod.coerce(request.delivery_method),
         )
-        amount = max(MINIMUM_CHARGE, quote.total)
+        charge = self._charges.charge(quote.total, request.currency, PAYPAL_CURRENCIES, PAYPAL_DECIMALS)
+        amount = float(max(charge.amount, minimum_charge(charge.currency)))
         order_id, order_status, links, approve_url, simulated = self._start_provider_order(
-            amount, request, return_url, cancel_url
+            amount, charge.currency, request, return_url, cancel_url
         )
 
         self._transactions.add(PayPalTransactionORM(
             paypal_order_id=order_id,
             user_id=user_id,
             amount=amount,
-            currency=self._currency,
+            currency=charge.currency,
+            base_amount=float(charge.base_amount),
+            base_currency=charge.base_currency,
+            exchange_rate=float(charge.exchange_rate),
             status="CREATED",
             cart_items=[line.snapshot() for line in quote.lines],
             shipping_info=request.model_dump(mode="json", include=set(_SHIPPING_FIELDS)),
@@ -107,7 +135,10 @@ class PayPalCheckoutService:
         return {
             "order_id": order_id,
             "amount": amount,
-            "currency": self._currency,
+            "currency": charge.currency,
+            "base_amount": float(charge.base_amount),
+            "base_currency": charge.base_currency,
+            "exchange_rate": float(charge.exchange_rate),
             "status": order_status,
             "is_simulated": simulated,
             "environment": "simulation" if simulated else self._client.environment,
@@ -117,7 +148,7 @@ class PayPalCheckoutService:
         }
 
     def _start_provider_order(
-        self, amount: float, request: CreatePayPalOrderRequest, return_url: str, cancel_url: str,
+        self, amount: float, currency: str, request: CreatePayPalOrderRequest, return_url: str, cancel_url: str,
     ) -> Tuple[str, str, List[Dict[str, Any]], Optional[str], bool]:
         if not self._client.is_configured:
             if not self._allow_simulation:
@@ -126,7 +157,7 @@ class PayPalCheckoutService:
         try:
             data = self._client.create_order(
                 amount=amount,
-                currency=self._currency,
+                currency=currency,
                 reference_id=request.reference_id,
                 return_url=return_url,
                 cancel_url=cancel_url,
