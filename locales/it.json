@@ -1,0 +1,20 @@
+{
+  "PayPal Client ID": "Client ID PayPal",
+  "Client ID of the PayPal Developer application (Sandbox or Live).": "Client ID dell'applicazione PayPal Developer (Sandbox o Live).",
+  "PayPal Secret Key": "Secret Key PayPal",
+  "Secret Key of the PayPal application for OAuth2 authentication.": "Secret Key dell'applicazione PayPal per autenticazione OAuth2.",
+  "PayPal Webhook ID": "Webhook ID PayPal",
+  "Webhook ID configured in the PayPal developer dashboard.": "ID del Webhook configurato nella dashboard sviluppatori di PayPal.",
+  "PayPal Environment (sandbox/production)": "Ambiente PayPal (sandbox/production)",
+  "Set 'sandbox' for testing or 'production' for real charges.": "Imposta 'sandbox' per test o 'production' per addebiti reali.",
+  "PayPal Checkout Button": "Pulsante Checkout PayPal",
+  "Official PayPal button for single or instant checkout": "Pulsante ufficiale PayPal per checkout singolo o immediato",
+  "PayPal Button": "Pulsante PayPal",
+  "PayPal Pay in 3": "PayPal 3 Rate",
+  "Show interest-free Pay in 3 installments with PayPal": "Mostra la rateizzazione in 3 rate a tasso zero con PayPal",
+  "Confirming PayPal payment...": "Conferma del pagamento PayPal in corso...",
+  "Error while confirming the PayPal payment.": "Errore durante la conferma del pagamento PayPal.",
+  "Order": "Ordine",
+  "paid and confirmed successfully!": "pagato e confermato con successo!",
+  "PayPal payment capture failed.": "Cattura del pagamento PayPal non riuscita."
+}
