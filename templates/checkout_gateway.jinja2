@@ -1,0 +1,54 @@
+                // Registers the PayPal flow with the storefront checkout (core hook: CheckoutGatewayProvider).
+                (window.ZenShopCheckoutQueue = window.ZenShopCheckoutQueue || []).push({
+                    id: 'paypal',
+                    name: 'PayPal',
+                    async start(ctx) {
+                        const pendingKey = 'zenshop_pending_paypal_shipping';
+                        localStorage.setItem(pendingKey, JSON.stringify(ctx.common));
+                        ctx.toast({{ _('Redirecting to the PayPal payment page...') | tojson }}, true);
+                        try {
+                            const created = await fetch('/api/v1/plugins/paypal/create-order', {
+                                method: 'POST',
+                                headers: ctx.headers,
+                                body: JSON.stringify({
+                                    items: ctx.items,
+                                    ...ctx.common,
+                                    currency: ctx.currency,
+                                    return_url: window.location.origin + '/checkout?paypal_return=1',
+                                    cancel_url: window.location.origin + '/checkout'
+                                }),
+                            });
+                            const order = await created.json();
+                            if (!created.ok) {
+                                throw new Error(ctx.translateApiError(order.detail) || {{ _('Error starting the PayPal payment.') | tojson }});
+                            }
+                            const approveUrl = order.approve_url || (order.links && order.links.find(l => l.rel === 'approve')?.href);
+                            if (approveUrl) {
+                                window.location.href = approveUrl;
+                                return true;
+                            }
+                            if (order.is_simulated) {
+                                const captured = await fetch('/api/v1/plugins/paypal/capture-order', {
+                                    method: 'POST',
+                                    headers: ctx.headers,
+                                    body: JSON.stringify({ paypal_order_id: order.order_id, items: ctx.items, ...ctx.common }),
+                                });
+                                const result = await captured.json();
+                                if (captured.ok) {
+                                    localStorage.removeItem('zenshop_cart');
+                                    localStorage.removeItem('zenshop_discount_codes');
+                                    localStorage.removeItem(pendingKey);
+                                    window.dispatchEvent(new Event('zenshop:cart-updated'));
+                                    ctx.toast(`PayPal (${ {{ _('Simulation') | tojson }} }): {{ _('Order') | tojson }} ${result.order_number} {{ _('confirmed successfully!') | tojson }}`, true);
+                                    setTimeout(() => { window.location.href = '/profile'; }, 1200);
+                                    return true;
+                                }
+                            }
+                            return false;
+                        } catch (err) {
+                            ctx.toast(err.message || {{ _('Error connecting to PayPal.') | tojson }}, false);
+                            ctx.restoreButton();
+                            return true;
+                        }
+                    },
+                });

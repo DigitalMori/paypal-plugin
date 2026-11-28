@@ -19,6 +19,7 @@ from app.plugins.paypal.schemas import (  # noqa: F401 (re-exported for existing
     CreatePayPalOrderRequest,
     PayPalConfigResponse,
 )
+from app.plugins.paypal.env import default_webhook_id
 from app.plugins.paypal.service import PayPalClient, paypal_client_from_settings
 from app.plugins.paypal.webhooks import PayPalWebhookHandler
 from app.repositories.user import UserRepository
@@ -43,7 +44,7 @@ def get_paypal_client(
     """Instantiate PayPalClient from stored plugin configuration in DB."""
     return paypal_client_from_settings(
         store.get_or_create_settings(),
-        default_webhook_id=getattr(settings, "PAYPAL_WEBHOOK_ID", "") or "",
+        default_webhook_id=default_webhook_id(),
     )
 
 
@@ -133,7 +134,7 @@ def get_paypal_webhook_handler(
         transactions=PayPalTransactionRepository(db),
         finalizer=finalizer,
         user_loader=load_user,
-        default_webhook_id=getattr(settings, "PAYPAL_WEBHOOK_ID", "") or "",
+        default_webhook_id=default_webhook_id(),
     )
 
 

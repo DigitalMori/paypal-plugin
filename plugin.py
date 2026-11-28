@@ -14,6 +14,8 @@ from app.plugins.paypal.models import PayPalTransactionORM
 
 _PAY_IN_3_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "pay_in_3_widget.html"
 _BUTTON_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "button_widget.html"
+_CHECKOUT_BUTTON_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "checkout_button.html"
+_STOREFRONT_SCRIPTS = ["paypal/templates/checkout_gateway.jinja2", "paypal/templates/checkout_return.jinja2"]
 
 
 def _load_pay_in_3_widget_content() -> str:
@@ -50,6 +52,15 @@ class PayPalPlugin(BasePlugin):
     def get_models(self) -> List[Any]:
         """Return list of SQLAlchemy ORM models provided by PayPal plugin."""
         return [PayPalTransactionORM]
+
+    def get_schema_patches(self) -> List[Any]:
+        """Columns added to paypal_transactions after release (base-currency total next to the charged amount)."""
+        from app.db.schema_patches import AddMissingColumns, Column
+        return [AddMissingColumns("paypal_transactions", [
+            Column("base_amount", "FLOAT NULL"),
+            Column("base_currency", "VARCHAR(3) NULL"),
+            Column("exchange_rate", "FLOAT NULL"),
+        ])]
 
     def get_api_router(self) -> Optional[APIRouter]:
         """Expose PayPal REST API endpoints under /api/v1/plugins/paypal."""
@@ -134,15 +145,22 @@ class PayPalPlugin(BasePlugin):
         """PayPal orders ("PayPal", "PayPal (3 rate)") are created only by the verified capture flow."""
         return [PaymentMethodRule(aliases=("paypal",), match_substring=True, requires_verified_capture=True)]
 
+    def get_checkout_gateway(self) -> Dict[str, Any]:
+        """The PayPal button of the storefront checkout (the client flow is registered by checkout_gateway.jinja2)."""
+        return {
+            "id": self.id,
+            "name": "PayPal",
+            "slot": "secondary",
+            "button_html": _CHECKOUT_BUTTON_TEMPLATE_PATH.read_text(encoding="utf-8") if _CHECKOUT_BUTTON_TEMPLATE_PATH.exists() else "",
+        }
+
     def get_storefront_scripts(self) -> List[str]:
-        """Hook return callback script for PayPal checkout into storefront."""
-        return ["paypal/templates/checkout_return.jinja2"]
+        """Checkout flow registration and the return callback of the PayPal approval page."""
+        return list(_STOREFRONT_SCRIPTS)
 
     def get_storefront_hooks(self) -> Dict[str, List[str]]:
         """Hook into storefront extension points."""
-        return {
-            "storefront_scripts": ["paypal/templates/checkout_return.jinja2"],
-        }
+        return {"storefront_scripts": list(_STOREFRONT_SCRIPTS)}
 
     def on_enable(self, session: Session) -> None:
         """Register PayPal payment gateway adapter upon plugin enable."""
