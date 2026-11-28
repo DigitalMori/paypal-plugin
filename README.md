@@ -16,3 +16,7 @@ Install it from the ZenShop Workshop, or copy this repository to `app/plugins/pa
 
 ## Tests
 The tests in `tests/` use ZenShop's fixtures (`tests/conftest.py`): copy this repository to `app/plugins/paypal`, copy the files of `tests/` into ZenShop's `tests/` folder (they are all prefixed `test_paypal_`), then run `pytest tests/test_paypal_*.py`.
+
+## License
+
+GNU Affero General Public License v3.0 (see [LICENSE](LICENSE)), the same as ZenShop.
