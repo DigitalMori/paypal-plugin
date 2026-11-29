@@ -1,0 +1,40 @@
+                // Browser side of Google Pay charged by PayPal (core contract app.core.wallets, "sdk" flow):
+                // walletMethods(config) loads the PayPal JS SDK (googlepay component) and returns the Google Pay
+                // payment methods and merchant data from paypal.Googlepay().config(); handleAction(action, paymentData)
+                // confirms the PayPal order created by the server, running 3-D Secure when PayPal asks for it.
+                (() => {
+                    const NONCE = {{ (script_nonce() if script_nonce is defined else '') | tojson }};
+                    const T = {
+                        failed: {{ _('The Google Pay payment was not completed.') | tojson }},
+                        sdk: {{ _('Unable to load the PayPal payment service.') | tojson }},
+                    };
+                    let sdk = null;
+                    const loadSdk = (cfg) => sdk || (sdk = new Promise((resolve, reject) => {
+                        if (window.paypal && window.paypal.Googlepay) return resolve();
+                        const params = new URLSearchParams({ 'client-id': cfg.client_id, currency: cfg.currency, components: 'googlepay' });
+                        const script = document.createElement('script');
+                        script.src = `https://www.paypal.com/sdk/js?${params}`;
+                        if (NONCE) script.nonce = NONCE;
+                        script.onload = resolve;
+                        script.onerror = () => { sdk = null; reject(new Error(T.sdk)); };
+                        document.head.appendChild(script);
+                    }));
+                    window.ZenShopWalletProcessors = window.ZenShopWalletProcessors || {};
+                    window.ZenShopWalletProcessors.paypal = {
+                        async walletMethods(config) {
+                            await loadSdk(config.sdk || {});
+                            const gp = await window.paypal.Googlepay().config();
+                            return { allowedPaymentMethods: gp.allowedPaymentMethods, merchantInfo: gp.merchantInfo };
+                        },
+                        async handleAction(action, paymentData) {
+                            if (!action || action.type !== 'paypal_google_pay' || !paymentData) throw new Error(T.failed);
+                            const googlepay = window.paypal.Googlepay();
+                            const result = await googlepay.confirmOrder({ orderId: action.order_id, paymentMethodData: paymentData.paymentMethodData });
+                            if (result.status === 'PAYER_ACTION_REQUIRED') {
+                                await googlepay.initiatePayerAction({ orderId: action.order_id });
+                            } else if (result.status !== 'APPROVED') {
+                                throw new Error(T.failed);
+                            }
+                        },
+                    };
+                })();

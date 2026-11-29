@@ -15,7 +15,11 @@ from app.plugins.paypal.models import PayPalTransactionORM
 _PAY_IN_3_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "pay_in_3_widget.html"
 _BUTTON_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "button_widget.html"
 _CHECKOUT_BUTTON_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "checkout_button.html"
-_STOREFRONT_SCRIPTS = ["paypal/templates/checkout_gateway.jinja2", "paypal/templates/checkout_return.jinja2"]
+# wallet_processor: browser side of Google Pay charged by PayPal (core contract app.core.wallets, "sdk" flow).
+_STOREFRONT_SCRIPTS = [
+    "paypal/templates/checkout_gateway.jinja2", "paypal/templates/checkout_return.jinja2",
+    "paypal/templates/wallet_processor.jinja2",
+]
 
 
 def _load_pay_in_3_widget_content() -> str:
@@ -44,8 +48,8 @@ class PayPalPlugin(BasePlugin):
 
     id = "paypal"
     name = "PayPal Payments"
-    version = "1.2.0"
-    description = "Official PayPal integration with Sandbox and Production support (single payment and Pay in 3)."
+    version = "1.3.0"
+    description = "Official PayPal integration with Sandbox and Production support (single payment and Pay in 3); processes Google Pay for the Google Pay plugin."
     author = "ZenShop Team"
     provides_payment_method = True
 
@@ -152,6 +156,20 @@ class PayPalPlugin(BasePlugin):
             "name": "PayPal",
             "slot": "secondary",
             "button_html": _CHECKOUT_BUTTON_TEMPLATE_PATH.read_text(encoding="utf-8") if _CHECKOUT_BUTTON_TEMPLATE_PATH.exists() else "",
+        }
+
+    def get_wallet_processor(self, settings: Dict[str, Any]) -> Optional[Any]:
+        """Charges Google Pay through the PayPal JS SDK (core contract ``app.core.wallets``); None until configured."""
+        from app.core.config import settings as app_settings
+        from app.plugins.paypal.wallet import paypal_wallet_processor
+        return paypal_wallet_processor(settings, allow_simulation=bool(app_settings.DEBUG))
+
+    def get_storefront_csp_sources(self) -> Dict[str, List[str]]:
+        """PayPal JS SDK (googlepay component), loaded only when Google Pay is charged by PayPal."""
+        return {
+            "script-src": ["https://www.paypal.com"],
+            "frame-src": ["https://www.paypal.com"],
+            "connect-src": ["https://www.paypal.com"],
         }
 
     def get_storefront_scripts(self) -> List[str]:

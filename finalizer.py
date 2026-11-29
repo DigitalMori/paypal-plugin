@@ -45,7 +45,13 @@ class ITransactionStore(Protocol):
     def commit(self) -> None: ...
 
 
+WALLET_PAYMENT_METHODS = {"google_pay": "Google Pay (PayPal)"}
+
+
 def payment_method_for(tx: Any, fallback: Optional[Any] = None) -> str:
+    wallet = (getattr(tx, "shipping_info", None) or {}).get("wallet")
+    if wallet in WALLET_PAYMENT_METHODS:
+        return WALLET_PAYMENT_METHODS[wallet]
     return "PayPal (3 rate)" if (tx.is_pay_in_3 or getattr(fallback, "is_pay_in_3", False)) else "PayPal"
 
 

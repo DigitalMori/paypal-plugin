@@ -21,5 +21,7 @@
   "confirmed successfully!": "confermato con successo!",
   "Redirecting to the PayPal payment page...": "Reindirizzamento alla pagina di pagamento PayPal...",
   "Error starting the PayPal payment.": "Errore durante l'avvio del pagamento PayPal.",
-  "Error connecting to PayPal.": "Errore durante la connessione a PayPal."
+  "Error connecting to PayPal.": "Errore durante la connessione a PayPal.",
+  "The Google Pay payment was not completed.": "Il pagamento con Google Pay non è stato completato.",
+  "Unable to load the PayPal payment service.": "Impossibile caricare il servizio di pagamento PayPal."
 }

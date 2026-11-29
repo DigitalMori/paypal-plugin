@@ -215,6 +215,31 @@ class PayPalClient:
 
         return res.json()
 
+    def create_wallet_order(self, amount: Any, currency: str, reference_id: str, description: str) -> Dict[str, Any]:
+        """Order paid with a wallet through the JS SDK (Google Pay): no PayPal payment source, the browser
+        confirms it with ``paypal.Googlepay().confirmOrder``."""
+        token = self.get_access_token()
+        payload = {
+            "intent": "CAPTURE",
+            "purchase_units": [{
+                "reference_id": reference_id,
+                "amount": {"currency_code": currency.upper(), "value": format_paypal_amount(Decimal(str(amount)), currency)},
+                "description": description[:127],
+            }],
+        }
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Prefer": "return=representation"}
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(f"{self.base_url}/v2/checkout/orders", headers=headers, json=payload)
+        except Exception as exc:
+            raise PayPalAPIError(f"Network error while creating the PayPal order: {exc}")
+        if res.status_code not in (200, 201):
+            raise PayPalAPIError(
+                f"PayPal order creation failed (HTTP {res.status_code}): {res.text}", status_code=res.status_code,
+                details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
+            )
+        return res.json()
+
     def capture_order(self, paypal_order_id: str) -> Dict[str, Any]:
         """Capture payment for an approved PayPal order."""
         from urllib.parse import quote
