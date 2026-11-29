@@ -130,6 +130,19 @@ def test_paypal_session_charges_customer_currency_and_snapshots_base():
     assert result["currency"] == "USD" and result["base_amount"] == 30.0
 
 
+def test_paypal_order_quotes_and_keeps_the_vat_countries():
+    """The countries decide the VAT (OSS, exports): the amount charged and the order placed must use them."""
+    svc, _client, transactions, _ = _paypal()
+    request = CreatePayPalOrderRequest(items=[], shipping_country="ch", billing_country="DE", billing_same_as_shipping=False)
+    svc.create_order(request, 7, "/r", "/c")
+    kwargs = svc._quoter.quote.call_args.kwargs
+    assert (kwargs["shipping_country"], kwargs["billing_country"]) == ("CH", "DE")
+    info = transactions.add.call_args[0][0].shipping_info
+    assert (info["shipping_country"], info["billing_country"]) == ("CH", "DE")
+    with pytest.raises(ValueError):
+        CreatePayPalOrderRequest(items=[], shipping_country="Switzerland")
+
+
 def test_paypal_unsupported_currency_is_charged_in_base():
     svc, client, *_ = _paypal(policy=_policy(enabled=("ISK",)))
     svc.create_order(CreatePayPalOrderRequest(currency="ISK", items=[]), 7, "/r", "/c")  # PayPal has no ISK

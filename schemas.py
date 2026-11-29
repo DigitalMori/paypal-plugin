@@ -2,10 +2,10 @@
 
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.delivery_methods import DeliveryMethod
-from app.schemas.order import CreateOrderItemPayload
+from app.schemas.order import CreateOrderItemPayload, iso_country_or_none
 
 
 class PayPalConfigResponse(BaseModel):
@@ -21,6 +21,7 @@ class PayPalShippingInfo(BaseModel):
     shipping_address: Optional[str] = Field(default=None, max_length=300)
     shipping_city: Optional[str] = Field(default=None, max_length=120)
     shipping_postal_code: Optional[str] = Field(default=None, max_length=30)
+    shipping_country: Optional[str] = Field(default=None, description="ISO 3166-1 alpha-2: decides the VAT country")
     shipping_name: Optional[str] = Field(default=None, max_length=150)
     shipping_phone: Optional[str] = Field(default=None, max_length=40)
     shipping_email: Optional[str] = Field(default=None, max_length=254)
@@ -29,6 +30,12 @@ class PayPalShippingInfo(BaseModel):
     billing_address: Optional[str] = Field(default=None, max_length=300)
     billing_city: Optional[str] = Field(default=None, max_length=120)
     billing_postal_code: Optional[str] = Field(default=None, max_length=30)
+    billing_country: Optional[str] = Field(default=None, description="ISO 3166-1 alpha-2 (default: shipping)")
+
+    @field_validator("shipping_country", "billing_country", mode="before")
+    @classmethod
+    def _iso_country(cls, value):
+        return iso_country_or_none(value)
 
 
 class CreatePayPalOrderRequest(PayPalShippingInfo):

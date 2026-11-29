@@ -48,6 +48,7 @@ class ICheckoutQuoter(Protocol):
     def quote(
         self, items: Any, discount_codes: Any = None, user_id: Optional[int] = None,
         delivery_method: DeliveryMethod = DeliveryMethod.SHIPPING,
+        shipping_country: Optional[str] = None, billing_country: Optional[str] = None,
     ) -> CheckoutQuote: ...
 
 
@@ -105,9 +106,12 @@ class PayPalCheckoutService:
         # anyone who learns the PayPal order id.
         if not user_id:
             raise AuthenticationFailedError("Authentication required to start a PayPal payment.")
+        # The countries decide where the sale is taxed (OSS, exports): the amount charged must carry the
+        # same VAT as the order placed after the capture, which reads them from the session.
         quote = self._quoter.quote(
             request.items or [], request.discount_codes, user_id=user_id,
             delivery_method=DeliveryMethod.coerce(request.delivery_method),
+            shipping_country=request.shipping_country, billing_country=request.billing_country,
         )
         charge = self._charges.charge(quote.total, request.currency, PAYPAL_CURRENCIES, PAYPAL_DECIMALS)
         amount = float(max(charge.amount, minimum_charge(charge.currency)))
@@ -198,10 +202,12 @@ class PayPalCheckoutService:
                     )
                     for item in tx.cart_items
                 ]
+                saved = getattr(tx, "shipping_info", None) or {}
                 try:
                     self._quoter.quote(
                         snapshot_items, tx.discount_codes or None, user_id=current_user.id,
-                        delivery_method=DeliveryMethod.coerce((getattr(tx, "shipping_info", None) or {}).get("delivery_method")),
+                        delivery_method=DeliveryMethod.coerce(saved.get("delivery_method")),
+                        shipping_country=saved.get("shipping_country"), billing_country=saved.get("billing_country"),
                     )
                 except (DomainValidationError, BusinessRuleViolationError) as exc:
                     raise PayPalCheckoutError(str(exc)) from exc

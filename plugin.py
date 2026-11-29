@@ -44,7 +44,7 @@ class PayPalPlugin(BasePlugin):
 
     id = "paypal"
     name = "PayPal Payments"
-    version = "1.1.0"
+    version = "1.2.0"
     description = "Official PayPal integration with Sandbox and Production support (single payment and Pay in 3)."
     author = "ZenShop Team"
     provides_payment_method = True
