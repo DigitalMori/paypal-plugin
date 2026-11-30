@@ -165,3 +165,59 @@ def test_i02_unused_gateway_with_mock_signatures_is_gone():
     assert importlib.util.find_spec("app.plugins.paypal.gateway") is None
     with pytest.raises(ImportError):
         from app.core.payment import MockPaymentGateway  # noqa: F401
+
+
+# ---- R2-02: nothing about the customer is kept in the browser; only PayPal URLs are followed ---
+
+def _template(name):
+    from pathlib import Path
+
+    import app.plugins.paypal as paypal_package
+    return (Path(paypal_package.__file__).resolve().parent / "templates" / name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["checkout_gateway.jinja2", "checkout_return.jinja2", "button_widget.html", "pay_in_3_widget.html"])
+def test_r2_02_templates_keep_no_customer_data_and_read_no_session_cookie(name):
+    source = _template(name)
+    assert "localStorage.setItem('zenshop_pending_paypal_shipping'" not in source
+    assert "localStorage.getItem('zenshop_pending_paypal_shipping')" not in source
+    assert "zenshop_customer_token" not in source
+    assert "'Authorization'" not in source
+
+
+def test_r2_02_legacy_pending_data_is_purged_and_redirects_are_checked():
+    gateway = _template("checkout_gateway.jinja2")
+    assert "localStorage.removeItem('zenshop_pending_paypal_shipping')" in gateway
+    for name in ("checkout_gateway.jinja2", "button_widget.html", "pay_in_3_widget.html"):
+        source = _template(name)
+        assert "isPayPalApproveUrl(" in source and "www.sandbox.paypal.com" in source, name
+
+
+def test_r2_02_capture_requests_send_only_the_order_id():
+    assert "body: JSON.stringify({ paypal_order_id: token })" in _template("checkout_return.jinja2")
+    assert "items: items" not in _template("button_widget.html") + _template("pay_in_3_widget.html")
+
+
+# ---- R2-03: a global cap on concurrent webhook verifications ---------------------------------
+
+def test_r2_03_webhook_answers_503_when_all_verification_slots_are_busy(client):
+    from app.plugins.paypal import router
+
+    headers = {
+        "PAYPAL-TRANSMISSION-ID": "1", "PAYPAL-TRANSMISSION-TIME": "t", "PAYPAL-CERT-URL": "https://api.paypal.com/c",
+        "PAYPAL-AUTH-ALGO": "SHA256withRSA", "PAYPAL-TRANSMISSION-SIG": "s",
+    }
+    taken = 0
+    try:
+        while router._webhook_slots.acquire(blocking=False):
+            taken += 1
+        assert taken == router.MAX_CONCURRENT_WEBHOOK_VERIFICATIONS
+        res = client.post("/api/v1/plugins/paypal/webhook", json={"event_type": "X"}, headers=headers)
+        assert res.status_code == 503
+    finally:
+        for _ in range(taken):
+            router._webhook_slots.release()
+
+
+def test_r2_03_signature_check_uses_a_short_timeout():
+    assert paypal_service.VERIFY_TIMEOUT_SECONDS <= 5

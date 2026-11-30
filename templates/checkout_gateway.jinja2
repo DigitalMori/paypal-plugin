@@ -1,10 +1,19 @@
                 // Registers the PayPal flow with the storefront checkout (core hook: CheckoutGatewayProvider).
+                // The server rebuilds the order from the session it snapshotted at create-order: nothing about the
+                // customer is kept in the browser across the PayPal redirect. Older versions stored the shipping and
+                // billing details in localStorage: drop them.
+                try { localStorage.removeItem('zenshop_pending_paypal_shipping'); } catch (e) {}
+                const isPayPalApproveUrl = (url) => {
+                    // Only PayPal's own approval pages (live or sandbox) over HTTPS: never follow another origin.
+                    try {
+                        const u = new URL(String(url));
+                        return u.protocol === 'https:' && ['www.paypal.com', 'www.sandbox.paypal.com'].includes(u.hostname);
+                    } catch (e) { return false; }
+                };
                 (window.ZenShopCheckoutQueue = window.ZenShopCheckoutQueue || []).push({
                     id: 'paypal',
                     name: 'PayPal',
                     async start(ctx) {
-                        const pendingKey = 'zenshop_pending_paypal_shipping';
-                        localStorage.setItem(pendingKey, JSON.stringify(ctx.common));
                         ctx.toast({{ _('Redirecting to the PayPal payment page...') | tojson }}, true);
                         try {
                             const created = await fetch('/api/v1/plugins/paypal/create-order', {
@@ -24,6 +33,9 @@
                             }
                             const approveUrl = order.approve_url || (order.links && order.links.find(l => l.rel === 'approve')?.href);
                             if (approveUrl) {
+                                if (!isPayPalApproveUrl(approveUrl)) {
+                                    throw new Error({{ _('Error starting the PayPal payment.') | tojson }});
+                                }
                                 window.location.href = approveUrl;
                                 return true;
                             }
@@ -31,13 +43,12 @@
                                 const captured = await fetch('/api/v1/plugins/paypal/capture-order', {
                                     method: 'POST',
                                     headers: ctx.headers,
-                                    body: JSON.stringify({ paypal_order_id: order.order_id, items: ctx.items, ...ctx.common }),
+                                    body: JSON.stringify({ paypal_order_id: order.order_id }),
                                 });
                                 const result = await captured.json();
                                 if (captured.ok) {
                                     localStorage.removeItem('zenshop_cart');
                                     localStorage.removeItem('zenshop_discount_codes');
-                                    localStorage.removeItem(pendingKey);
                                     window.dispatchEvent(new Event('zenshop:cart-updated'));
                                     ctx.toast(`PayPal (${ {{ _('Simulation') | tojson }} }): {{ _('Order') | tojson }} ${result.order_number} {{ _('confirmed successfully!') | tojson }}`, true);
                                     setTimeout(() => { window.location.href = '/profile'; }, 1200);

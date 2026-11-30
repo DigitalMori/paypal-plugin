@@ -88,7 +88,6 @@ def test_legacy_jwts_are_purged_and_not_forwarded_from_local_storage():
         "plugins/paypal/templates/button_widget.html",
         "plugins/paypal/templates/pay_in_3_widget.html",
         "plugins/paypal/templates/checkout_return.jinja2",
-        "plugins/random_quotes/templates/dashboard_widget.jinja2",
         "templates/storefront/scripts/_cart_and_checkout.jinja2",
         "templates/storefront_profile.jinja2",
     ):

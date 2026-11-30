@@ -9,6 +9,14 @@
 </div>
 <script>
 (function() {
+    function isPayPalApproveUrl(url) {
+        // Only PayPal's own approval pages (live or sandbox) over HTTPS: never follow another origin.
+        try {
+            var u = new URL(String(url));
+            return u.protocol === 'https:' && (u.hostname === 'www.paypal.com' || u.hostname === 'www.sandbox.paypal.com');
+        } catch (e) { return false; }
+    }
+
     function initPaypalButton() {
         var wrappers = document.querySelectorAll('.zenshop-paypal-single-wrapper');
         if (!wrappers.length) return;
@@ -16,10 +24,6 @@
         fetch('/api/v1/plugins/paypal/config')
             .then(function(res) { return res.json(); })
             .then(function(cfg) {
-                function getAuthToken() {
-                    var match = document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/);
-                    return match ? match[1] : '';
-                }
 
                 function getCart() {
                     try {
@@ -52,11 +56,9 @@
                         btn.addEventListener('click', async function(e) {
                             e.preventDefault();
                             e.stopPropagation();
-                            var token = getAuthToken();
                             var total = computeCartTotal();
                             if (total <= 0) total = 49.99;
                             var headers = { 'Content-Type': 'application/json' };
-                            if (token) headers['Authorization'] = 'Bearer ' + token;
                             if (typeof showStorefrontToast === 'function') {
                                 showStorefrontToast('Redirecting to the PayPal payment page...', true);
                             }
@@ -73,7 +75,7 @@
                                 });
                                 var d = await r.json();
                                 var approveUrl = d.approve_url || (d.links && d.links.find(function(l) { return l.rel === 'approve'; }))?.href;
-                                if (approveUrl) {
+                                if (approveUrl && isPayPalApproveUrl(approveUrl)) {
                                     window.location.href = approveUrl;
                                 } else {
                                     throw new Error(d.detail || 'Unable to create the PayPal payment session.');
@@ -133,12 +135,10 @@
                                 height: 44
                             },
                             createOrder: function() {
-                                var token = getAuthToken();
                                 var total = computeCartTotal();
                                 if (total <= 0) total = 49.99;
 
                                 var headers = { 'Content-Type': 'application/json' };
-                                if (token) headers['Authorization'] = 'Bearer ' + token;
 
                                 return fetch('/api/v1/plugins/paypal/create-order', {
                                     method: 'POST',
@@ -156,19 +156,14 @@
                                 });
                             },
                             onApprove: function(data) {
-                                var token = getAuthToken();
-                                var items = getCartItems();
 
                                 var headers = { 'Content-Type': 'application/json' };
-                                if (token) headers['Authorization'] = 'Bearer ' + token;
 
                                 return fetch('/api/v1/plugins/paypal/capture-order', {
                                     method: 'POST',
                                     headers: headers,
                                     body: JSON.stringify({
-                                        paypal_order_id: data.orderID,
-                                        items: items,
-                                        is_pay_in_3: false
+                                        paypal_order_id: data.orderID
                                     })
                                 }).then(function(r) {
                                     return r.json().then(function(resData) {

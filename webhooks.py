@@ -37,7 +37,6 @@ CAPTURE_REVERSED = "PAYMENT.CAPTURE.REVERSED"
 DISPUTE_CREATED = "CUSTOMER.DISPUTE.CREATED"
 REFUND_EVENTS = (CAPTURE_REFUNDED, CAPTURE_REVERSED)
 SUBSCRIBED_EVENTS = COMPLETION_EVENTS + REFUND_EVENTS + (DISPUTE_CREATED,)
-TEST_WEBHOOK_ID = "zenshop_paypal_webhook"
 TRANSMISSION_HEADERS = (
     "PAYPAL-TRANSMISSION-ID", "PAYPAL-TRANSMISSION-TIME", "PAYPAL-CERT-URL", "PAYPAL-AUTH-ALGO", "PAYPAL-TRANSMISSION-SIG",
 )
@@ -78,8 +77,6 @@ class PayPalWebhookHandler:
         webhook_id = (self._client.webhook_id or self._default_webhook_id or "").strip()
         if webhook_id:
             return webhook_id
-        if self._client._is_test_env():
-            return TEST_WEBHOOK_ID
         logger.error("PayPal Webhook ID not configured. Unable to verify the webhook signature.")
         raise PayPalConfigurationError("PayPal Webhook ID is not configured in the backoffice.")
 

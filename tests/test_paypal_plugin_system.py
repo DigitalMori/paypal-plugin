@@ -119,20 +119,13 @@ def _upload(plugin_id, zip_bytes):
 
 def test_disabled_plugin_api_routes_return_404():
     """SECURITY: disabling a plugin must block its mounted API routes with 404."""
-    toggle_url = f"{settings.API_V1_STR}/plugins/random_quotes/toggle"
-    quote_url = f"{settings.API_V1_STR}/plugins/random-quotes/quote"
     paypal_config_url = f"{settings.API_V1_STR}/plugins/paypal/config"
     paypal_toggle_url = f"{settings.API_V1_STR}/plugins/paypal/toggle"
 
     try:
-        assert client.patch(toggle_url, json={"is_enabled": False}, headers=ADMIN_HEADERS).status_code == 200
-        assert client.get(quote_url, headers=ADMIN_HEADERS).status_code == 404
-
         assert client.patch(paypal_toggle_url, json={"is_enabled": False}, headers=ADMIN_HEADERS).status_code == 200
         assert client.get(paypal_config_url).status_code == 404
     finally:
-        client.patch(toggle_url, json={"is_enabled": True}, headers=ADMIN_HEADERS)
         client.patch(paypal_toggle_url, json={"is_enabled": True}, headers=ADMIN_HEADERS)
 
-    assert client.get(quote_url, headers=ADMIN_HEADERS).status_code == 200
     assert client.get(paypal_config_url).status_code == 200

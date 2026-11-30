@@ -28,8 +28,14 @@ flag `ALLOW_PAYMENT_SIMULATION=true` in a development/test environment; `DEBUG` 
 ## Install
 Install it from the ZenShop Workshop, or copy this repository to `app/plugins/paypal` of a ZenShop checkout.
 
+## Release
+`.github/workflows/release.yml` publishes a release when `version` in `plugin.py` has no `vX.Y.Z` tag yet: it runs
+the tests against the ZenShop core (with the optional `ZENSHOP_CORE_TOKEN` secret, read-only access to the private
+core repository), then creates the tag and the GitHub release. Bump `version` and push to `main` to release; then
+import the tag from the ZenShop Workshop dashboard.
+
 ## Tests
-The tests in `tests/` use ZenShop's fixtures (`tests/conftest.py`): copy this repository to `app/plugins/paypal`, copy the files of `tests/` into ZenShop's `tests/` folder (they are all prefixed `test_paypal_`), then run `pytest tests/test_paypal_*.py`.
+The tests in `tests/` use ZenShop's fixtures: copy this repository to `app/plugins/paypal` of a ZenShop checkout (a copy, not a symlink: the core refuses plugin folders outside `app/plugins`), then run from the ZenShop folder `python -m pytest -p tests.conftest <path to this repository>/tests`.
 
 ## License
 

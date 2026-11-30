@@ -28,6 +28,15 @@ def _variant_of(product_id: int) -> int:
 
 client = TestClient(app)
 
+@pytest.fixture(autouse=True)
+def _payment_simulation(monkeypatch):
+    """PayPal is not configured in the test store: its sessions are simulated, which the core allows only
+    with ALLOW_PAYMENT_SIMULATION in a test environment (DEBUG alone no longer enables it)."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+    monkeypatch.setattr(settings, "ALLOW_PAYMENT_SIMULATION", True)
+
 
 def test_paypal_client_environment_and_urls():
     """Verify PayPalClient correctly switches between Sandbox and Production URLs."""
@@ -184,7 +193,8 @@ def test_paypal_plugin_storefront_hooks_and_template():
     assert "paypal/templates/checkout_return.jinja2" in hooks["storefront_scripts"]
 
     # 2. Template exists in plugin templates directory
-    plugin_template_path = Path(__file__).resolve().parent.parent / "app" / "plugins" / "paypal" / "templates" / "checkout_return.jinja2"
+    import app.plugins.paypal as paypal_package
+    plugin_template_path = Path(paypal_package.__file__).resolve().parent / "templates" / "checkout_return.jinja2"
     assert plugin_template_path.exists()
     content = plugin_template_path.read_text(encoding="utf-8")
     assert "checkPayPalCheckoutReturn" in content
@@ -427,8 +437,10 @@ def _transmission_headers(signature):
     }
 
 
-def test_paypal_webhook_signature_verification():
+def test_paypal_webhook_signature_verification(monkeypatch):
     """Verify C-03: Webhook endpoint rejects invalid signatures and processes valid signatures idempotently."""
+    # A Webhook ID must be configured: there is no built-in test ID any more (R2-06).
+    monkeypatch.setattr("app.plugins.paypal.router.default_webhook_id", lambda: "WH-TEST")
     # Missing signature -> 400
     res_no_sig = client.post(
         "/api/v1/plugins/paypal/webhook",
@@ -444,44 +456,44 @@ def test_paypal_webhook_signature_verification():
     )
     assert res_bad_sig.status_code == 400
 
-    # Valid mock signature -> 200
-    res_ok = client.post(
-        "/api/v1/plugins/paypal/webhook",
-        json={
-            "event_type": "PAYMENT.CAPTURE.COMPLETED",
-            "resource": {"id": "tx_mock_webhook_123"},
-        },
-        headers=_transmission_headers("valid_mock_sig"),
-    )
+    # A signature PayPal confirms -> 200 (PayPal's verification API is replaced by a double)
+    with patch.object(PayPalClient, "verify_webhook_signature", return_value=True):
+        res_ok = client.post(
+            "/api/v1/plugins/paypal/webhook",
+            json={
+                "event_type": "PAYMENT.CAPTURE.COMPLETED",
+                "resource": {"id": "tx_mock_webhook_123"},
+            },
+            headers=_transmission_headers("any_sig"),
+        )
     assert res_ok.status_code == 200
     assert res_ok.json()["status"] == "success"
 
 
 def test_paypal_webhook_mock_signature_rejected_in_production():
-    """Verify Vulnerability 14: Mock signature is rejected outside test environments."""
-    with patch.object(PayPalClient, "_is_test_env", return_value=False):
-        # Without webhook_id configured outside test env, request is rejected
-        res = client.post(
-            "/api/v1/plugins/paypal/webhook",
-            json={
-                "event_type": "PAYMENT.CAPTURE.COMPLETED",
-                "resource": {"id": "tx_mock_prod_123"},
-            },
-            headers=_transmission_headers("valid_mock_sig"),
-        )
-        assert res.status_code in (400, 500)
+    """Verify Vulnerability 14 / R2-06: fixed "mock" signatures are never accepted, not even under pytest."""
+    res = client.post(
+        "/api/v1/plugins/paypal/webhook",
+        json={
+            "event_type": "PAYMENT.CAPTURE.COMPLETED",
+            "resource": {"id": "tx_mock_prod_123"},
+        },
+        headers=_transmission_headers("valid_mock_sig"),
+    )
+    assert res.status_code in (400, 500)
 
-        # verify_webhook_signature directly rejects mock signatures outside test environments
-        mock_client = PayPalClient(client_id="", secret_key="", webhook_id="WH-CUSTOM-ID")
-        assert mock_client.verify_webhook_signature(
+    unconfigured = PayPalClient(client_id="", secret_key="", webhook_id="WH-CUSTOM-ID")
+    for sig in ("valid_mock_signature", "valid_sig", "valid_mock_sig"):
+        assert unconfigured.verify_webhook_signature(
             transmission_id="trans_1",
             transmission_time="time_1",
             cert_url="https://api.paypal.com/cert",
             auth_algo="SHA256withRSA",
-            transmission_sig="valid_mock_sig",
+            transmission_sig=sig,
             webhook_id="WH-CUSTOM-ID",
             webhook_event={},
         ) is False
+    assert not hasattr(PayPalClient, "_is_test_env")
 
 
 def test_paypal_webhook_dynamic_webhook_id_used():

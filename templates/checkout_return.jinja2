@@ -10,41 +10,16 @@
                         showStorefrontToast({{ _('Confirming PayPal payment...') | tojson }}, true);
                     }
 
-                    const customerToken = (document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/) || [])[1];
+                    // The session cookie authenticates the request (the global fetch wrapper adds the CSRF token);
+                    // the server rebuilds the order from its own snapshot, so only the PayPal order id is sent.
                     const headers = { 'Content-Type': 'application/json' };
-                    if (customerToken) {
-                        headers['Authorization'] = `Bearer ${customerToken}`;
-                    }
-
-                    const pendingRaw = localStorage.getItem('zenshop_pending_paypal_shipping');
-                    const pending = pendingRaw ? JSON.parse(pendingRaw) : {};
-                    const cart = (function() {
-                        try { return JSON.parse(localStorage.getItem('zenshop_cart')) || []; } catch(e) { return []; }
-                    })();
-                    const items = cart.map(item => ({ product_id: Number(item.id), quantity: Number(item.quantity) || 1 }));
 
                     try {
                         const captureRes = await fetch('/api/v1/plugins/paypal/capture-order', {
                             method: 'POST',
                             headers: headers,
                             credentials: 'same-origin',
-                            body: JSON.stringify({
-                                paypal_order_id: token,
-                                items: items,
-                                delivery_method: pending.delivery_method || undefined,
-                                shipping_address: pending.shipping_address,
-                                shipping_city: pending.shipping_city,
-                                shipping_postal_code: pending.shipping_postal_code,
-                                shipping_name: pending.shipping_name,
-                                shipping_phone: pending.shipping_phone,
-                                shipping_email: pending.shipping_email,
-                                billing_same_as_shipping: pending.billing_same_as_shipping !== false,
-                                billing_name: pending.billing_name,
-                                billing_address: pending.billing_address,
-                                billing_city: pending.billing_city,
-                                billing_postal_code: pending.billing_postal_code,
-                                discount_codes: pending.discount_codes,
-                            })
+                            body: JSON.stringify({ paypal_order_id: token }),
                         });
 
                         const captureData = await captureRes.json();
@@ -54,7 +29,6 @@
 
                         localStorage.removeItem('zenshop_cart');
                         localStorage.removeItem('zenshop_discount_codes');
-                        localStorage.removeItem('zenshop_pending_paypal_shipping');
                         window.dispatchEvent(new Event('zenshop:cart-updated'));
 
                         if (typeof showStorefrontToast === 'function') {

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -186,6 +187,11 @@ def capture_paypal_order(
 
 MAX_WEBHOOK_BODY_BYTES = 1024 * 1024  # 1 MB
 paypal_webhook_limiter = InMemoryRateLimiter(requests_limit=120, window_seconds=60, name="paypal_webhook")
+# Each verification holds a worker thread for a PayPal API round trip, and the transmission headers are
+# easy to forge: across many IPs the per-IP limit alone would let them fill the shared threadpool. Past
+# this many verifications at once the webhook answers 503 at once and PayPal delivers the event again.
+MAX_CONCURRENT_WEBHOOK_VERIFICATIONS = 4
+_webhook_slots = threading.BoundedSemaphore(MAX_CONCURRENT_WEBHOOK_VERIFICATIONS)
 
 
 @router.post(
@@ -224,8 +230,13 @@ async def handle_paypal_webhook(
         )
     if not isinstance(body_json, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The webhook payload must be a JSON object.")
-    # The handler makes blocking PayPal API and DB calls: keep them off the event loop.
-    result = await run_in_threadpool(handler.handle, body_json, dict(request.headers))
+    if not _webhook_slots.acquire(blocking=False):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Webhook processing busy; please retry.")
+    try:
+        # The handler makes blocking PayPal API and DB calls: keep them off the event loop.
+        result = await run_in_threadpool(handler.handle, body_json, dict(request.headers))
+    finally:
+        _webhook_slots.release()
     if result.get("status") == "retry":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Webhook processing deferred; please retry.")
     return result

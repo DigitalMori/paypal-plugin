@@ -102,6 +102,8 @@ def _api_error(action: str, res: httpx.Response) -> "PayPalAPIError":
     return PayPalAPIError(f"PayPal {action} failed (HTTP {res.status_code})", status_code=res.status_code, details=_error_details(res))
 
 
+VERIFY_TIMEOUT_SECONDS = 5.0
+
 # OAuth tokens are valid for hours: one per credential pair and process, not one per request.
 _TOKEN_CACHE: Dict[Tuple[str, str, str], Tuple[str, float]] = {}
 _TOKEN_CACHE_LOCK = threading.Lock()
@@ -121,20 +123,6 @@ class PayPalClient:
         self.secret_key = (secret_key or "").strip()
         self.environment = normalize_environment(environment)
         self.webhook_id = (webhook_id or "").strip()
-
-    @staticmethod
-    def _is_test_env() -> bool:
-        """Check if executing within a test framework or configured test environment."""
-        import os
-        import sys
-        from app.core.config import settings
-
-        env = str(getattr(settings, "ENVIRONMENT", "")).lower()
-        return (
-            env in ("test", "testing")
-            or bool(os.environ.get("PYTEST_CURRENT_TEST"))
-            or "pytest" in sys.modules
-        )
 
     @property
     def is_configured(self) -> bool:
@@ -394,11 +382,8 @@ class PayPalClient:
     ) -> bool:
         """Verify webhook signature via PayPal REST API verify-webhook-signature endpoint."""
         if not self.is_configured:
-            if self._is_test_env():
-                return transmission_sig in ("valid_mock_signature", "valid_sig", "valid_mock_sig")
-            logger.warning(
-                "PayPal webhook signature verification rejected: credentials not configured outside test environment."
-            )
+            # No shortcut, not even in tests: without credentials nothing can be verified, so nothing is trusted.
+            logger.warning("PayPal webhook signature verification rejected: PayPal credentials are not configured.")
             return False
 
         token = self.get_access_token()
@@ -418,7 +403,8 @@ class PayPalClient:
         }
 
         try:
-            with httpx.Client(timeout=15.0) as client:
+            # Short timeout: this runs for every (possibly forged) webhook while holding a worker thread.
+            with httpx.Client(timeout=VERIFY_TIMEOUT_SECONDS) as client:
                 res = client.post(url, headers=headers, json=payload)
             if res.status_code == 200:
                 data = res.json()

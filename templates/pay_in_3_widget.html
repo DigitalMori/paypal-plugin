@@ -42,14 +42,18 @@
 </div>
 <script>
 (function() {
+    function isPayPalApproveUrl(url) {
+        // Only PayPal's own approval pages (live or sandbox) over HTTPS: never follow another origin.
+        try {
+            var u = new URL(String(url));
+            return u.protocol === 'https:' && (u.hostname === 'www.paypal.com' || u.hostname === 'www.sandbox.paypal.com');
+        } catch (e) { return false; }
+    }
+
     function initPaypalPay3Widgets() {
         var widgets = document.querySelectorAll('[data-widget-id="paypal_pay_in_3_widget"]');
         if (!widgets.length) return;
 
-        function getAuthToken() {
-            var match = document.cookie.match(/(?:^|;\s*)zenshop_customer_token=([^;]+)/);
-            return match ? match[1] : '';
-        }
 
         function getCart() {
             try {
@@ -153,9 +157,7 @@
                         return;
                     }
 
-                    var token = getAuthToken();
                     var headers = { 'Content-Type': 'application/json' };
-                    if (token) headers['Authorization'] = 'Bearer ' + token;
                     if (typeof showStorefrontToast === 'function') {
                         showStorefrontToast('Starting Pay in 3 with PayPal...', true);
                     }
@@ -174,18 +176,13 @@
                         });
                         var orderData = await res.json();
                         var approveUrl = orderData.approve_url || (orderData.links && orderData.links.find(function(l) { return l.rel === 'approve'; }))?.href;
-                        if (approveUrl) {
+                        if (approveUrl && isPayPalApproveUrl(approveUrl)) {
                             window.location.href = approveUrl;
                         } else if (orderData.is_simulated) {
-                            var items = getCartItems();
                             var capRes = await fetch('/api/v1/plugins/paypal/capture-order', {
                                 method: 'POST',
                                 headers: headers,
-                                body: JSON.stringify({
-                                    paypal_order_id: orderData.order_id,
-                                    items: items,
-                                    is_pay_in_3: true
-                                })
+                                body: JSON.stringify({ paypal_order_id: orderData.order_id })
                             });
                             var capData = await capRes.json();
                             if (capRes.ok) {
@@ -267,9 +264,7 @@
                                         height: 40
                                     },
                                     createOrder: function() {
-                                        var token = getAuthToken();
                                         var headers = { 'Content-Type': 'application/json' };
-                                        if (token) headers['Authorization'] = 'Bearer ' + token;
 
                                         return fetch('/api/v1/plugins/paypal/create-order', {
                                             method: 'POST',
@@ -287,20 +282,13 @@
                                         });
                                     },
                                     onApprove: function(data) {
-                                        var token = getAuthToken();
-                                        var items = getCartItems();
 
                                         var headers = { 'Content-Type': 'application/json' };
-                                        if (token) headers['Authorization'] = 'Bearer ' + token;
 
                                         return fetch('/api/v1/plugins/paypal/capture-order', {
                                             method: 'POST',
                                             headers: headers,
-                                            body: JSON.stringify({
-                                                paypal_order_id: data.orderID,
-                                                items: items,
-                                                is_pay_in_3: true
-                                            })
+                                            body: JSON.stringify({ paypal_order_id: data.orderID })
                                         }).then(function(r) {
                                             return r.json().then(function(orderData) {
                                                 if (!r.ok) throw new Error(orderData.detail || 'Installment plan capture failed');

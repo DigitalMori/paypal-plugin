@@ -60,8 +60,14 @@ def test_paypal_no_longer_ships_the_unused_gateway_with_mock_signatures():
     assert payment_registry.get("paypal") is None
 
 
-def test_plugin_archive_blocks_overwriting_builtin_plugin(tmp_path):
+def test_plugin_archive_blocks_overwriting_builtin_plugin(tmp_path, monkeypatch):
+    import app.core.plugin_loader as plugin_loader_module
+    import app.services.plugin_archive as plugin_archive_module
     from app.services.plugin_archive import ZipArchiveSafeExtractor
+
+    # ZenShop ships no plugins: treat PayPal as a built-in one, as a distribution bundling it would.
+    monkeypatch.setattr(plugin_loader_module, "BUILTIN_PLUGIN_PACKAGES", frozenset({"paypal"}))
+    monkeypatch.setattr(plugin_archive_module, "BUILTIN_PLUGIN_PACKAGES", frozenset({"paypal"}))
 
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
