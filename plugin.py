@@ -46,7 +46,7 @@ class PayPalPlugin(BasePlugin):
 
     id = "paypal"
     name = "PayPal Payments"
-    version = "1.3.0"
+    version = "1.4.0"
     description = "Official PayPal integration with Sandbox and Production support (single payment and Pay in 3); processes Google Pay for the Google Pay plugin."
     author = "ZenShop Team"
     provides_payment_method = True
