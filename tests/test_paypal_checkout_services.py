@@ -140,9 +140,16 @@ def test_capture_places_order_from_snapshot_and_completes_session():
 
 # ---- PayPalWebhookHandler -----------------------------------------------------
 
-def _webhook(tx, user=SimpleNamespace(id=1)):
+def _paypal_order(value="30.00", status="COMPLETED"):
+    """The PayPal order as the API returns it now (the webhook reads it again before settling)."""
+    return {"id": "PP1", "status": "COMPLETED", "purchase_units": [{"payments": {"captures": [
+        {"status": status, "id": "CAP", "amount": {"value": value, "currency_code": "EUR"}}]}}]}
+
+
+def _webhook(tx, user=SimpleNamespace(id=1), current=None):
     client = MagicMock(webhook_id="WH", environment="sandbox")
     client.verify_webhook_signature.return_value = True
+    client.get_order_details.return_value = current or _paypal_order()
     transactions = MagicMock()
     transactions.get_by_paypal_order_id.return_value = tx
     transactions.get_by_capture_id.return_value = None
@@ -178,7 +185,7 @@ def test_webhook_is_idempotent_and_never_completes_without_an_order():
     orders.create_order.assert_not_called()
 
     mismatched = _tx(user_id=1)
-    handler, orders = _webhook(mismatched)
+    handler, orders = _webhook(mismatched, current=_paypal_order(value="1.00"))
     handler.handle(_capture_event(value="1.00"), {"paypal-transmission-sig": "sig"})
     assert (mismatched.status, mismatched.order_id) == ("CREATED", None)
     orders.create_order.assert_not_called()
@@ -219,3 +226,163 @@ def test_order_created_before_a_crash_is_reused():
     assert (result["order_id"], tx.order_id, tx.status) == (5, 5, "COMPLETED")
     client.capture_order.assert_not_called()
     orders.create_order.assert_not_called()
+
+
+# ---- 2026-11-30 assessment (PayPal aligned with Stripe) ------------------------------
+
+def test_m01_long_customer_notes_are_truncated_to_the_order_limit():
+    """1990 characters of notes plus the capture prefix still fit CreateOrderPayload (max 2000)."""
+    tx = _tx(user_id=1, customer_notes="x" * 2000)
+    svc, client, _, orders = _service(configured=True, tx=tx)
+    client.capture_order.return_value = _paypal_order()
+    svc.capture_order(CapturePayPalOrderRequest(paypal_order_id="PP1"), SimpleNamespace(id=1))
+    notes = orders.create_order.call_args.kwargs["payload"].customer_notes
+    assert len(notes) == 2000 and notes.startswith("[PayPal TxID: CAP")
+
+
+def test_m01_m02_order_failure_after_capture_refunds_automatically():
+    tx = _tx(user_id=1)
+    svc, client, transactions, orders = _service(configured=True, tx=tx)
+    refunds = []
+    svc._finalizer._refund_capture = refunds.append
+    client.capture_order.return_value = _paypal_order()
+    orders.create_order.side_effect = DomainValidationError("Out of stock.")
+    with pytest.raises(PayPalCheckoutError, match="automatically refunded"):
+        svc.capture_order(CapturePayPalOrderRequest(paypal_order_id="PP1"), SimpleNamespace(id=1))
+    assert refunds == ["CAP"] and tx.status == "REFUNDED"
+
+
+def test_m02_refund_pending_session_never_gets_an_order():
+    """A failed refund leaves REFUND_PENDING: neither a new capture nor a webhook may turn it into an order."""
+    tx = _tx(user_id=1, status="REFUND_PENDING", capture_id="CAP")
+    svc, client, _, orders = _service(configured=True, tx=tx)
+    with pytest.raises(PayPalCheckoutError, match="refunded or disputed"):
+        svc.capture_order(CapturePayPalOrderRequest(paypal_order_id="PP1"), SimpleNamespace(id=1))
+    handler, webhook_orders = _webhook(tx)
+    handler.handle(_capture_event(), {"paypal-transmission-sig": "sig"})
+    assert tx.status == "REFUND_PENDING"
+    orders.create_order.assert_not_called()
+    webhook_orders.create_order.assert_not_called()
+
+
+def test_m02_order_committed_despite_an_error_is_kept_not_refunded():
+    tx = _tx(user_id=1)
+    svc, client, _, orders = _service(configured=True, tx=tx)
+    refunds = []
+    svc._finalizer._refund_capture = refunds.append
+    committed = SimpleNamespace(id=9, order_number="ORD-9", total_amount=30.0, user_id=1, payment_method="PayPal")
+    calls = {"n": 0}
+
+    def by_reference(ref):
+        calls["n"] += 1
+        return committed if calls["n"] > 1 else None
+    svc._finalizer._order_by_payment_reference = by_reference
+    client.capture_order.return_value = _paypal_order()
+    orders.create_order.side_effect = RuntimeError("publish failed after commit")
+    result = svc.capture_order(CapturePayPalOrderRequest(paypal_order_id="PP1"), SimpleNamespace(id=1))
+    assert result["order_id"] == 9 and refunds == []
+
+
+def test_m03_webhook_settles_from_paypal_current_state_not_the_event():
+    """A completion event replayed after a refund: PayPal now reports the capture REFUNDED, no order."""
+    tx = _tx(user_id=1)
+    handler, orders = _webhook(tx, current=_paypal_order(status="REFUNDED"))
+    handler.handle(_capture_event(), {"paypal-transmission-sig": "sig"})
+    orders.create_order.assert_not_called()
+    assert tx.order_id is None
+
+
+def test_m03_webhook_asks_paypal_to_retry_when_unreachable():
+    from app.plugins.paypal.service import PayPalAPIError
+
+    tx = _tx(user_id=1)
+    handler, orders = _webhook(tx)
+    handler._client.get_order_details.side_effect = PayPalAPIError("down", status_code=503)
+    assert handler.handle(_capture_event(), {"paypal-transmission-sig": "sig"})["status"] == "retry"
+    orders.create_order.assert_not_called()
+
+
+def _refund_event():
+    return {"event_type": "PAYMENT.CAPTURE.REFUNDED", "resource": {"id": "REF1", "status": "COMPLETED", "links": [
+        {"rel": "up", "href": "https://api-m.paypal.com/v2/payments/captures/CAP"}]}}
+
+
+def test_m03_full_refund_cancels_an_unshipped_order():
+    tx = _tx(user_id=1, status="COMPLETED", capture_id="CAP", order_id=9)
+    handler, orders = _webhook(tx)
+    handler._transactions.get_by_capture_id.return_value = tx
+    handler._finalizer._order_lookup = lambda _id: SimpleNamespace(id=9, order_number="ORD-9", status="processing")
+    handler._client.get_capture.return_value = {"id": "CAP", "status": "REFUNDED"}
+    handler.handle(_refund_event(), {"paypal-transmission-sig": "sig"})
+    orders.update_status.assert_called_once_with(order_id=9, new_status="cancelled")
+    assert tx.status == "REFUNDED"
+
+
+def test_m03_refund_event_is_checked_against_paypal():
+    """A refund event PayPal does not confirm (capture still COMPLETED) changes nothing."""
+    tx = _tx(user_id=1, status="COMPLETED", capture_id="CAP", order_id=9)
+    handler, orders = _webhook(tx)
+    handler._transactions.get_by_capture_id.return_value = tx
+    handler._client.get_capture.return_value = {"id": "CAP", "status": "COMPLETED"}
+    handler.handle(_refund_event(), {"paypal-transmission-sig": "sig"})
+    orders.update_status.assert_not_called()
+    assert tx.status == "COMPLETED"
+
+
+def test_m03_dispute_before_the_order_blocks_it_for_good():
+    tx = _tx(user_id=1, status="CAPTURED", capture_id="CAP")
+    handler, orders = _webhook(tx)
+    handler._transactions.get_by_capture_id.return_value = tx
+    handler.handle({"event_type": "CUSTOMER.DISPUTE.CREATED", "resource": {
+        "disputed_transactions": [{"seller_transaction_id": "CAP"}]}}, {"paypal-transmission-sig": "sig"})
+    assert tx.status == "DISPUTED"
+    svc, *_ = _service(configured=True, tx=tx)
+    with pytest.raises(PayPalCheckoutError, match="refunded or disputed"):
+        svc.capture_order(CapturePayPalOrderRequest(paypal_order_id="PP1"), SimpleNamespace(id=1))
+
+
+def test_l03_capture_request_never_fills_the_snapshot():
+    """Delivery and tax fields missing from the snapshot are not taken from the capture request."""
+    tx = _tx(user_id=1, shipping_info={"shipping_address": "Via Roma 1"})
+    svc, client, _, orders = _service(configured=True, tx=tx)
+    client.capture_order.return_value = _paypal_order()
+    request = CapturePayPalOrderRequest(paypal_order_id="PP1", shipping_country="US", billing_country="US",
+                                        customer_notes="injected", is_pay_in_3=True)
+    svc.capture_order(request, SimpleNamespace(id=1))
+    payload = orders.create_order.call_args.kwargs["payload"]
+    assert payload.shipping_country is None and payload.billing_country is None
+    assert "injected" not in (payload.customer_notes or "") and payload.payment_method == "PayPal"
+
+
+def test_l05_reference_owned_by_another_customer_is_not_reused():
+    tx = _tx(user_id=1, status="CAPTURED", capture_id="CAP")
+    svc, *_ = _service(configured=True, tx=tx)
+    svc._finalizer._order_by_payment_reference = lambda ref: SimpleNamespace(id=5, user_id=2, order_number="ORD-5")
+    with pytest.raises(PayPalCheckoutError, match="recording the order"):
+        svc.capture_order(CapturePayPalOrderRequest(paypal_order_id="PP1"), SimpleNamespace(id=1))
+    assert tx.order_id is None
+
+
+def test_l05_a_session_never_switches_to_another_capture():
+    tx = _tx(user_id=1, status="CAPTURED", capture_id="CAP")
+    svc, *_ = _service(configured=True, tx=tx)
+    with pytest.raises(PayPalCheckoutError, match="Invalid response"):
+        svc._finalizer.record_capture(tx, "OTHER")
+    assert tx.capture_id == "CAP"
+
+
+def test_m04_simulated_capture_is_refused_when_simulation_is_off():
+    tx = _tx(user_id=1, paypal_order_id="sim_order_1", status="CAPTURED", capture_id="sim_tx_sim_order_1")
+    svc, *_ = _service(configured=False, allow_simulation=False, tx=tx)
+    with pytest.raises(PayPalCheckoutError, match="Simulated payments"):
+        svc._finalizer.finalize_captured_transaction(tx, SimpleNamespace(id=1))
+
+
+def test_m04_debug_alone_does_not_allow_simulation():
+    from app.plugins.paypal.env import simulation_allowed
+
+    assert simulation_allowed(SimpleNamespace(DEBUG=True, ENVIRONMENT="staging")) is False
+    assert simulation_allowed(SimpleNamespace(DEBUG=True, ENVIRONMENT="development")) is False
+    assert simulation_allowed(SimpleNamespace(ENVIRONMENT="development", ALLOW_PAYMENT_SIMULATION=True)) is True
+    assert simulation_allowed(SimpleNamespace(ENVIRONMENT="production", ALLOW_PAYMENT_SIMULATION=True)) is False
+    assert simulation_allowed(SimpleNamespace(payment_simulation_allowed=False, ENVIRONMENT="test", ALLOW_PAYMENT_SIMULATION=True)) is False

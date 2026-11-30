@@ -11,7 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     JSON,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import backref, relationship
 
 from app.db.base import Base
 from app.core.utils import utc_now
@@ -33,7 +33,8 @@ class PayPalTransactionORM(Base):
     base_amount = Column(Float, nullable=True)
     base_currency = Column(String(3), nullable=True)
     exchange_rate = Column(Float, nullable=True)
-    status = Column(String(50), nullable=False, default="CREATED")  # "CREATED", "COMPLETED", "FAILED"
+    # CREATED, CAPTURED, COMPLETED, REFUND_PENDING, REFUNDED, DISPUTED (FAILED on legacy rows)
+    status = Column(String(50), nullable=False, default="CREATED")
     cart_items = Column(JSON, nullable=False, default=list)
     shipping_info = Column(JSON, nullable=True, default=dict)
     discount_codes = Column(JSON, nullable=True, default=list)
@@ -44,5 +45,7 @@ class PayPalTransactionORM(Base):
     created_at = Column(DateTime, nullable=False, default=utc_now)
     updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
 
-    user = relationship("UserORM", backref="paypal_transactions")
+    # passive_deletes: deleting a user is left to ON DELETE CASCADE and to the plugin's on_user_delete hook.
+    # Without it SQLAlchemy sets user_id to NULL and keeps the customer's PII in ownerless rows forever.
+    user = relationship("UserORM", backref=backref("paypal_transactions", passive_deletes=True))
     order = relationship("OrderORM", backref="paypal_transactions")

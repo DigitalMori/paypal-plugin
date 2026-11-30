@@ -5,6 +5,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -19,9 +20,9 @@ from app.plugins.paypal.schemas import (  # noqa: F401 (re-exported for existing
     CreatePayPalOrderRequest,
     PayPalConfigResponse,
 )
-from app.plugins.paypal.env import default_webhook_id
+from app.plugins.paypal.env import default_webhook_id, simulation_allowed
 from app.plugins.paypal.service import PayPalClient, paypal_client_from_settings
-from app.plugins.paypal.webhooks import PayPalWebhookHandler
+from app.plugins.paypal.webhooks import PayPalWebhookHandler, has_transmission_headers
 from app.repositories.user import UserRepository
 from app.routes.order import get_order_controller
 from app.schemas.user import UserInternal
@@ -96,6 +97,8 @@ def get_paypal_order_finalizer(
         order_lookup=orders.get,
         order_by_payment_reference=orders.find_by_payment_reference,
         environment=client.environment,
+        refund_capture=lambda capture_id: client.refund_capture(capture_id, request_id=f"auto_refund_{capture_id}"),
+        allow_simulation=simulation_allowed(settings),
     )
 
 
@@ -113,7 +116,7 @@ def get_paypal_checkout_service(
         quoter=checkout_quote_service_for(db, store),
         finalizer=finalizer,
         currency=store.get_or_create_settings().currency or "EUR",
-        allow_simulation=bool(settings.DEBUG),
+        allow_simulation=simulation_allowed(settings),
         charges=presentment,
     )
 
@@ -201,17 +204,28 @@ async def handle_paypal_webhook(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="Webhook payload exceeds maximum allowed size.",
         )
-    raw_body = await request.body()
-    if len(raw_body) > MAX_WEBHOOK_BODY_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="Webhook payload exceeds maximum allowed size.",
-        )
+    # Unsigned requests are refused before any call to PayPal: verifying costs two PayPal API round trips.
+    if not has_transmission_headers(request.headers):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing PayPal webhook transmission headers.")
+    chunks = bytearray()
+    async for chunk in request.stream():
+        chunks.extend(chunk)
+        if len(chunks) > MAX_WEBHOOK_BODY_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="Webhook payload exceeds maximum allowed size.",
+            )
     try:
-        body_json = json.loads(raw_body)
+        body_json = json.loads(bytes(chunks))
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The webhook payload is not valid JSON.",
         )
-    return handler.handle(body_json, request.headers)
+    if not isinstance(body_json, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The webhook payload must be a JSON object.")
+    # The handler makes blocking PayPal API and DB calls: keep them off the event loop.
+    result = await run_in_threadpool(handler.handle, body_json, dict(request.headers))
+    if result.get("status") == "retry":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Webhook processing deferred; please retry.")
+    return result

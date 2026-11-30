@@ -1,20 +1,30 @@
 """Verification and handling of signed PayPal webhook notifications.
 
-A completion webhook settles the session exactly like the browser capture does: the capture is
-reconciled against the snapshot, recorded, and the order is created through the shared
-``PayPalOrderFinalizer``. A session is never marked COMPLETED without its order, so a webhook that
-arrives before (or instead of) the browser capture cannot leave a paid customer without an order.
+An event is only a notification. Its resource is a snapshot taken when the event was created: PayPal
+resends it unchanged on retries, possibly days later, after a refund or a dispute. Before money turns
+into an order, or an order is stopped, the order or capture is read again from the PayPal API and that
+version is used.
+
+- completion events (``PAYMENT.CAPTURE.COMPLETED``, ``CHECKOUT.ORDER.COMPLETED``) settle the session
+  exactly like the browser capture does, through the shared ``PayPalOrderFinalizer``;
+- refunds and reversals (``PAYMENT.CAPTURE.REFUNDED``, ``PAYMENT.CAPTURE.REVERSED``) cancel an order not
+  yet shipped, or make a session without an order non-completable;
+- disputes (``CUSTOMER.DISPUTE.CREATED``) put an order not yet shipped back to pending.
+
+``handle`` answers ``{"status": "retry"}`` when PayPal cannot be reached, so the router replies 503 and
+PayPal delivers the event again.
 """
 
 import logging
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+import re
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from app.plugins.paypal.errors import PayPalCheckoutError, PayPalConfigurationError
-from app.plugins.paypal.finalizer import PayPalOrderFinalizer
+from app.plugins.paypal.finalizer import TERMINAL_NON_COMPLETABLE_STATUSES, PayPalOrderFinalizer
 from app.plugins.paypal.models import PayPalTransactionORM
 from app.plugins.paypal.reconciliation import capture_from_order, verify_capture
 from app.plugins.paypal.repository import PayPalTransactionRepository
-from app.plugins.paypal.service import PayPalClient
+from app.plugins.paypal.service import PayPalAPIError, PayPalClient, sanitize_paypal_error
 from app.schemas.user import UserInternal
 
 logger = logging.getLogger(__name__)
@@ -22,11 +32,31 @@ logger = logging.getLogger(__name__)
 CAPTURE_COMPLETED = "PAYMENT.CAPTURE.COMPLETED"
 ORDER_COMPLETED = "CHECKOUT.ORDER.COMPLETED"
 COMPLETION_EVENTS = (CAPTURE_COMPLETED, ORDER_COMPLETED)
+CAPTURE_REFUNDED = "PAYMENT.CAPTURE.REFUNDED"
+CAPTURE_REVERSED = "PAYMENT.CAPTURE.REVERSED"
+DISPUTE_CREATED = "CUSTOMER.DISPUTE.CREATED"
+REFUND_EVENTS = (CAPTURE_REFUNDED, CAPTURE_REVERSED)
+SUBSCRIBED_EVENTS = COMPLETION_EVENTS + REFUND_EVENTS + (DISPUTE_CREATED,)
 TEST_WEBHOOK_ID = "zenshop_paypal_webhook"
+TRANSMISSION_HEADERS = (
+    "PAYPAL-TRANSMISSION-ID", "PAYPAL-TRANSMISSION-TIME", "PAYPAL-CERT-URL", "PAYPAL-AUTH-ALGO", "PAYPAL-TRANSMISSION-SIG",
+)
+# Capture states that mean the money went back to the payer for good.
+FULLY_RETURNED_CAPTURE_STATUSES = frozenset({"REFUNDED", "REVERSED"})
+_CAPTURE_LINK = re.compile(r"/v2/payments/captures/([A-Za-z0-9_-]+)/?$")
 
 
 def _header(headers: Mapping[str, str], name: str) -> str:
     return headers.get(name) or headers.get(name.lower()) or ""
+
+
+def has_transmission_headers(headers: Mapping[str, str]) -> bool:
+    """All the headers PayPal signs a webhook with are present (cheap check before any API call)."""
+    return all(_header(headers, name) for name in TRANSMISSION_HEADERS)
+
+
+class _Retry(Exception):
+    """PayPal could not be reached: let PayPal deliver the event again."""
 
 
 class PayPalWebhookHandler:
@@ -54,7 +84,7 @@ class PayPalWebhookHandler:
         raise PayPalConfigurationError("PayPal Webhook ID is not configured in the backoffice.")
 
     def handle(self, event: Dict[str, Any], headers: Mapping[str, str]) -> Dict[str, Any]:
-        """Verify the signature, then idempotently settle the matching session."""
+        """Verify the signature, then idempotently apply the event."""
         webhook_id = self._webhook_id()
         signature = _header(headers, "PAYPAL-TRANSMISSION-SIG")
         if not signature:
@@ -72,9 +102,33 @@ class PayPalWebhookHandler:
             raise PayPalCheckoutError("Invalid PayPal webhook signature.")
 
         event_type = event.get("event_type", "")
-        if event_type in COMPLETION_EVENTS:
-            self._settle(event_type, event.get("resource") or {})
+        resource = event.get("resource") or {}
+        try:
+            if event_type in COMPLETION_EVENTS:
+                self._settle(event_type, resource)
+            elif event_type in REFUND_EVENTS:
+                self._refunded(event_type, resource)
+            elif event_type == DISPUTE_CREATED:
+                self._disputed(resource)
+        except _Retry:
+            return {"status": "retry", "event_type": event_type}
         return {"status": "success", "event_type": event_type}
+
+    # ---- PayPal reads ----------------------------------------------------------------
+
+    def _read(self, kind: str, object_id: str, read: Callable[[str], Dict[str, Any]]) -> Dict[str, Any]:
+        """The object as PayPal holds it now; raises ``_Retry`` when PayPal cannot be reached."""
+        try:
+            current = read(object_id)
+        except PayPalAPIError as exc:
+            logger.error(
+                "PayPal webhook: %s %s lookup failed (status: %s, details: %s); PayPal will retry.",
+                kind, object_id, exc.status_code, sanitize_paypal_error(exc.details),
+            )
+            raise _Retry() from exc
+        if not isinstance(current, dict):
+            raise _Retry()
+        return current
 
     # ---- settlement ----------------------------------------------------------------
 
@@ -97,15 +151,24 @@ class PayPalWebhookHandler:
         if tx is None:
             logger.warning("PayPal webhook %s does not match any checkout session (order %s).", event_type, order_ref)
             return
-        if tx.order_id:
-            return  # already settled (idempotent)
+        if tx.order_id or tx.status in TERMINAL_NON_COMPLETABLE_STATUSES:
+            return  # already settled, or refunded/disputed: never an order
 
+        # Never settle on the event snapshot: read the order as PayPal holds it now.
+        current = self._read("order", tx.paypal_order_id, self._client.get_order_details)
         try:
-            capture_id = verify_capture(capture, tx)
+            capture_id = verify_capture(capture_from_order(current), tx)
         except PayPalCheckoutError:
-            logger.error("PayPal webhook %s rejected for session %s: capture does not match the snapshot.", event_type, tx.paypal_order_id)
+            logger.critical(
+                "PayPal webhook %s for session %s: PayPal's current order does not settle the snapshot (amount, currency, "
+                "refund or not completed). No order created. Manual review required.", event_type, tx.paypal_order_id,
+            )
             return
-        tx = self._finalizer.record_capture(tx, capture_id)
+        try:
+            tx = self._finalizer.record_capture(tx, capture_id)
+        except PayPalCheckoutError:
+            logger.error("PayPal session %s cannot record capture %s.", tx.paypal_order_id, capture_id)
+            return
 
         user = self._user_loader(tx.user_id) if tx.user_id else None
         if user is None:
@@ -116,3 +179,44 @@ class PayPalWebhookHandler:
         except PayPalCheckoutError:
             # The capture is recorded: the browser capture (or a webhook retry) finalizes without charging again.
             logger.error("PayPal session %s captured but the order could not be created yet.", tx.paypal_order_id)
+
+    # ---- refunds, reversals and disputes -------------------------------------------------
+
+    @staticmethod
+    def _refunded_capture_id(event_type: str, resource: Dict[str, Any]) -> Optional[str]:
+        if event_type == CAPTURE_REVERSED:
+            return resource.get("id")  # the resource is the capture itself
+        for link in resource.get("links") or []:  # the resource is the refund: its "up" link is the capture
+            if isinstance(link, dict) and link.get("rel") == "up":
+                match = _CAPTURE_LINK.search(str(link.get("href") or ""))
+                if match:
+                    return match.group(1)
+        return None
+
+    def _refunded(self, event_type: str, resource: Dict[str, Any]) -> None:
+        capture_id = self._refunded_capture_id(event_type, resource)
+        tx = self._transactions.get_by_capture_id(capture_id) if capture_id else None
+        if tx is None or tx.status == "REFUNDED":
+            return
+        capture = self._read("capture", capture_id, self._client.get_capture)
+        status = str(capture.get("status") or "").upper()
+        if status in FULLY_RETURNED_CAPTURE_STATUSES:
+            self._finalizer.payment_refunded(tx, fully=True)
+        elif status == "PARTIALLY_REFUNDED":
+            self._finalizer.payment_refunded(tx, fully=False)
+        else:
+            logger.warning("PayPal webhook %s for capture %s, but PayPal reports it as %s: ignored.", event_type, capture_id, status)
+
+    @staticmethod
+    def _disputed_capture_ids(resource: Dict[str, Any]) -> List[str]:
+        ids = []
+        for item in resource.get("disputed_transactions") or []:
+            if isinstance(item, dict) and item.get("seller_transaction_id"):
+                ids.append(str(item["seller_transaction_id"]))
+        return ids
+
+    def _disputed(self, resource: Dict[str, Any]) -> None:
+        for capture_id in self._disputed_capture_ids(resource):
+            tx = self._transactions.get_by_capture_id(capture_id)
+            if tx is not None:
+                self._finalizer.payment_disputed(tx)

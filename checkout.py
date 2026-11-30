@@ -9,8 +9,10 @@ Security invariants:
   (``reconciliation``), and the order is created at most once (``PayPalOrderFinalizer``), whether the
   browser capture or the webhook gets there first;
 - PayPal is asked to capture a session only once: a session already captured is finalized directly;
-- order lines always come from the snapshot, never from the capture request (no cart substitution);
-- simulated sessions exist only when PayPal is not configured and simulation is allowed (DEBUG);
+- order lines and delivery details always come from the snapshot, never from the capture request;
+- a refunded, disputed or refund-pending session is never captured nor completed;
+- simulated sessions exist only when PayPal is not configured and simulation is explicitly allowed
+  (ALLOW_PAYMENT_SIMULATION in a development/test environment);
 - provider error details are logged, never returned to the client.
 """
 
@@ -24,17 +26,26 @@ from app.core.exceptions import AuthenticationFailedError, BusinessRuleViolation
 from app.plugins.paypal.errors import PayPalCheckoutError, PayPalSessionForbiddenError
 from app.plugins.paypal.finalizer import (  # noqa: F401 (IOrderPlacement re-exported for importers)
     _SHIPPING_FIELDS,
+    NOT_COMPLETABLE_MESSAGE,
     SIMULATED_CAPTURE_PREFIX,
     STATUS_CAPTURED,
+    TERMINAL_NON_COMPLETABLE_STATUSES,
     IOrderPlacement,
     PayPalOrderFinalizer,
     payment_method_for,
 )
 from app.plugins.paypal.models import PayPalTransactionORM
 from app.plugins.paypal.reconciliation import AMOUNT_TOLERANCE, capture_from_order, is_already_captured_error, verify_capture  # noqa: F401
-from app.plugins.paypal.repository import PayPalTransactionRepository
+from app.plugins.paypal.repository import PayPalTransactionRepository, redact_stale_pii_periodically
 from app.plugins.paypal.schemas import CapturePayPalOrderRequest, CreatePayPalOrderRequest
-from app.plugins.paypal.service import PAYPAL_CURRENCIES, PAYPAL_DECIMALS, PayPalAPIError, PayPalClient, minimum_charge
+from app.plugins.paypal.service import (
+    PAYPAL_CURRENCIES,
+    PAYPAL_DECIMALS,
+    PayPalAPIError,
+    PayPalClient,
+    minimum_charge,
+    sanitize_paypal_error,
+)
 from app.schemas.user import UserInternal
 from app.services.checkout import CheckoutQuote
 from app.services.currency.presentment import ChargeQuote
@@ -115,6 +126,8 @@ class PayPalCheckoutService:
         )
         charge = self._charges.charge(quote.total, request.currency, PAYPAL_CURRENCIES, PAYPAL_DECIMALS)
         amount = float(max(charge.amount, minimum_charge(charge.currency)))
+        if isinstance(self._transactions, PayPalTransactionRepository):
+            redact_stale_pii_periodically(self._transactions)
         order_id, order_status, links, approve_url, simulated = self._start_provider_order(
             amount, charge.currency, request, return_url, cancel_url
         )
@@ -168,7 +181,7 @@ class PayPalCheckoutService:
                 is_pay_in_3=request.is_pay_in_3,
             )
         except PayPalAPIError as exc:
-            logger.error("PayPal order creation failed: %s (status: %s, details: %s)", exc, getattr(exc, "status_code", None), getattr(exc, "details", None))
+            logger.error("PayPal order creation failed: %s (details: %s)", exc, sanitize_paypal_error(getattr(exc, "details", None)))
             raise PayPalCheckoutError("Unable to start the PayPal payment. Please try again later.")
         links = data.get("links", [])
         approve_url = next((link.get("href") for link in links if link.get("rel") == "approve"), None)
@@ -181,6 +194,8 @@ class PayPalCheckoutService:
             raise AuthenticationFailedError("Authentication required to complete the order.")
 
         tx = self._authorized_transaction(request.paypal_order_id, current_user)
+        if getattr(tx, "status", None) in TERMINAL_NON_COMPLETABLE_STATUSES:
+            raise PayPalCheckoutError(NOT_COMPLETABLE_MESSAGE)
         already_completed = bool(tx.order_id)
         simulated = (
             not self._client.is_configured and self._allow_simulation
@@ -216,14 +231,14 @@ class PayPalCheckoutService:
             capture_id = f"{SIMULATED_CAPTURE_PREFIX}{request.paypal_order_id}" if simulated else self._capture_and_reconcile(tx)
             tx = self._finalizer.record_capture(tx, capture_id)
 
-        order = self._finalizer.finalize_captured_transaction(tx, current_user, fallback=request)
+        order = self._finalizer.finalize_captured_transaction(tx, current_user)
         simulated = tx.capture_id.startswith(SIMULATED_CAPTURE_PREFIX)
         result = {
             "success": True,
             "order_number": order.order_number,
             "order_id": order.id,
             "transaction_id": tx.capture_id,
-            "payment_method": getattr(order, "payment_method", None) or payment_method_for(tx, request),
+            "payment_method": getattr(order, "payment_method", None) or payment_method_for(tx),
             "environment": "simulation" if simulated else self._client.environment,
             "is_simulated": simulated,
         }
@@ -247,7 +262,7 @@ class PayPalCheckoutService:
             data = self._client.capture_order(paypal_order_id)
         except PayPalAPIError as exc:
             if not is_already_captured_error(exc):
-                logger.error("PayPal capture failed for order %s: %s (status: %s, details: %s)", paypal_order_id, exc, getattr(exc, "status_code", None), getattr(exc, "details", None))
+                logger.error("PayPal capture failed for order %s: %s (details: %s)", paypal_order_id, exc, sanitize_paypal_error(getattr(exc, "details", None)))
                 raise PayPalCheckoutError("Unable to complete the PayPal payment. Check your account status or try again.")
             # Captured earlier (lost response, crash before commit): read the existing capture instead.
             data = self._order_details(paypal_order_id)
@@ -263,5 +278,5 @@ class PayPalCheckoutService:
         try:
             return self._client.get_order_details(paypal_order_id)
         except PayPalAPIError as exc:
-            logger.error("PayPal order lookup failed for %s: %s (status: %s)", paypal_order_id, exc, getattr(exc, "status_code", None))
+            logger.error("PayPal order lookup failed for %s: %s (details: %s)", paypal_order_id, exc, sanitize_paypal_error(getattr(exc, "details", None)))
             raise PayPalCheckoutError("Unable to complete the PayPal payment. Check your account status or try again.")

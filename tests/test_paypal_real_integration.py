@@ -11,9 +11,7 @@ from app.plugins.paypal.service import (
     SANDBOX_BASE_URL,
     PRODUCTION_BASE_URL,
 )
-from app.plugins.paypal.gateway import PayPalPaymentGateway
 from app.plugins.paypal.plugin import PayPalPlugin
-from app.core.payment import payment_registry
 from tests.conftest import CUSTOMER_HEADERS, ADMIN_HEADERS, SELLER_HEADERS, make_auth_headers
 from tests.template_source import template_source
 
@@ -90,20 +88,6 @@ def test_paypal_client_create_and_capture_order():
         assert call_kwargs["json"]["purchase_units"][0]["amount"]["value"] == "90.00"
         assert call_kwargs["json"]["payment_source"]["paypal"]["experience_context"]["brand_name"] == "ZenShop"
         assert "application_context" not in call_kwargs["json"]
-
-
-def test_paypal_gateway_adapter():
-    """Verify PayPalPaymentGateway adheres to ZenShop PaymentGateway contract."""
-    pp_client = PayPalClient(client_id="", secret_key="")
-    gateway = PayPalPaymentGateway(client_factory=lambda: pp_client)
-
-    assert gateway.gateway_id == "paypal"
-    assert gateway.display_name == "PayPal"
-
-    # Unconfigured fallback returns simulation result
-    res = gateway.create_checkout_session(order_id="TEST-1", amount=50.0)
-    assert res.success is True
-    assert "sim_pp_" in res.transaction_id
 
 
 def test_paypal_public_config_endpoint():
@@ -434,6 +418,15 @@ def test_paypal_idempotency_returns_same_order():
             assert res2.json().get("idempotent") is True
 
 
+def _transmission_headers(signature):
+    """The headers PayPal signs a webhook with (the endpoint refuses requests without all of them)."""
+    return {
+        "PAYPAL-TRANSMISSION-ID": "tid-1", "PAYPAL-TRANSMISSION-TIME": "2026-11-30T10:00:00Z",
+        "PAYPAL-CERT-URL": "https://api.paypal.com/v1/notifications/certs/CERT-1", "PAYPAL-AUTH-ALGO": "SHA256withRSA",
+        "PAYPAL-TRANSMISSION-SIG": signature,
+    }
+
+
 def test_paypal_webhook_signature_verification():
     """Verify C-03: Webhook endpoint rejects invalid signatures and processes valid signatures idempotently."""
     # Missing signature -> 400
@@ -447,7 +440,7 @@ def test_paypal_webhook_signature_verification():
     res_bad_sig = client.post(
         "/api/v1/plugins/paypal/webhook",
         json={"event_type": "PAYMENT.CAPTURE.COMPLETED"},
-        headers={"PAYPAL-TRANSMISSION-SIG": "invalid_sig_xyz"},
+        headers=_transmission_headers("invalid_sig_xyz"),
     )
     assert res_bad_sig.status_code == 400
 
@@ -458,7 +451,7 @@ def test_paypal_webhook_signature_verification():
             "event_type": "PAYMENT.CAPTURE.COMPLETED",
             "resource": {"id": "tx_mock_webhook_123"},
         },
-        headers={"PAYPAL-TRANSMISSION-SIG": "valid_mock_sig"},
+        headers=_transmission_headers("valid_mock_sig"),
     )
     assert res_ok.status_code == 200
     assert res_ok.json()["status"] == "success"
@@ -474,7 +467,7 @@ def test_paypal_webhook_mock_signature_rejected_in_production():
                 "event_type": "PAYMENT.CAPTURE.COMPLETED",
                 "resource": {"id": "tx_mock_prod_123"},
             },
-            headers={"PAYPAL-TRANSMISSION-SIG": "valid_mock_sig"},
+            headers=_transmission_headers("valid_mock_sig"),
         )
         assert res.status_code in (400, 500)
 
@@ -515,7 +508,7 @@ def test_paypal_webhook_dynamic_webhook_id_used():
         res = client.post(
             "/api/v1/plugins/paypal/webhook",
             json={"event_type": "PAYMENT.CAPTURE.COMPLETED"},
-            headers={"PAYPAL-TRANSMISSION-SIG": "some_sig"},
+            headers=_transmission_headers("some_sig"),
         )
         assert res.status_code == 200
         assert captured_args.get("webhook_id") == custom_wh_id
@@ -574,7 +567,8 @@ def test_paypal_simulated_checkout_end_to_end_is_idempotent(monkeypatch):
     from app.db.session import SessionLocal
     from app.plugins.paypal.models import PayPalTransactionORM
 
-    monkeypatch.setattr(settings, "DEBUG", True)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+    monkeypatch.setattr(settings, "ALLOW_PAYMENT_SIMULATION", True)
     body = {"items": [{"product_id": 1, "variant_id": _variant_of(1), "quantity": 1}], "shipping_address": "Via Roma 1",
             "shipping_city": "Roma", "shipping_postal_code": "00100", "shipping_name": "Luigi"}
     created = client.post("/api/v1/plugins/paypal/create-order", json=body, headers=CUSTOMER_HEADERS)

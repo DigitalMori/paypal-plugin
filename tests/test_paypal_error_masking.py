@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.plugins.paypal.service import PayPalAPIError
-from app.plugins.paypal.gateway import PayPalPaymentGateway
 from tests.conftest import CUSTOMER_HEADERS, ADMIN_HEADERS
 
 client = TestClient(app)
@@ -100,25 +99,3 @@ def test_paypal_capture_order_creation_internal_error_is_masked():
                 assert "sqlite3" not in detail
                 assert "sensitive_internal_table" not in detail
                 assert detail == "An error occurred while recording the order."
-
-
-def test_paypal_gateway_error_sanitization():
-    """Verify PayPalPaymentGateway does not expose raw exc or details in PaymentResult."""
-    mock_client = MagicMock()
-    mock_client.is_configured = True
-    mock_client.create_order.side_effect = PayPalAPIError("Internal PayPal failure with raw secret info", details={"secret_data": "leak"})
-    mock_client.refund_capture.side_effect = PayPalAPIError("Internal PayPal refund failure", details={"secret_data": "leak2"})
-
-    gateway = PayPalPaymentGateway(client_factory=lambda: mock_client)
-
-    # 1. create_checkout_session
-    result = gateway.create_checkout_session("ord_123", 50.0)
-    assert result.success is False
-    assert "secret info" not in result.error_message
-    assert result.raw_response == {}
-
-    # 2. refund
-    refund_res = gateway.refund("tx_123", 25.0)
-    assert refund_res.success is False
-    assert "refund failure" not in refund_res.error_message
-    assert refund_res.raw_response == {}

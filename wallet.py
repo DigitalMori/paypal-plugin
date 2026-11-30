@@ -15,17 +15,24 @@ from typing import Any, Dict, Optional
 
 from app.core.wallets import FAILED, GOOGLE_PAY, REQUIRES_ACTION, SUCCEEDED, WalletContext, WalletResult
 from app.plugins.paypal.errors import PayPalCheckoutError
-from app.plugins.paypal.finalizer import SIMULATED_CAPTURE_PREFIX, PayPalOrderFinalizer
+from app.plugins.paypal.finalizer import (
+    NOT_COMPLETABLE_MESSAGE,
+    SIMULATED_CAPTURE_PREFIX,
+    TERMINAL_NON_COMPLETABLE_STATUSES,
+    PayPalOrderFinalizer,
+)
 from app.plugins.paypal.models import PayPalTransactionORM
 from app.plugins.paypal.reconciliation import capture_from_order, is_already_captured_error, verify_capture
-from app.plugins.paypal.repository import PayPalTransactionRepository
+from app.plugins.paypal.repository import PayPalTransactionRepository, redact_stale_pii_periodically
 from app.plugins.paypal.service import (
     PAYPAL_CURRENCIES,
     PAYPAL_DECIMALS,
     PayPalAPIError,
     PayPalClient,
+    build_paypal_client,
     format_paypal_amount,
     minimum_charge,
+    sanitize_paypal_error,
 )
 from app.services.checkout.payment_session import SHIPPING_FIELDS
 
@@ -64,6 +71,8 @@ class PayPalWalletProcessor:
         }
 
     def start(self, wallet: str, token: str, request: Any, ctx: WalletContext) -> WalletResult:
+        if not getattr(ctx.user, "id", None):
+            raise PayPalCheckoutError("Authentication required to complete the payment.")
         quote, charge = self._charge(request, ctx)
         if self._simulate:
             order_id = f"{SIMULATED_ORDER_PREFIX}{uuid.uuid4().hex[:16].upper()}"
@@ -74,12 +83,13 @@ class PayPalWalletProcessor:
                     description=f"{ctx.store_name} order",
                 )
             except PayPalAPIError as exc:
-                logger.warning("PayPal wallet order refused: %s (status %s)", exc, exc.status_code)
+                logger.warning("PayPal wallet order refused: %s (details: %s)", exc, sanitize_paypal_error(exc.details))
                 raise PayPalCheckoutError("Unable to start the Google Pay payment. Please try again later.")
             order_id = created.get("id")
             if not order_id:
                 raise PayPalCheckoutError("Invalid response from the payment provider.")
         transactions = PayPalTransactionRepository(ctx.session)
+        redact_stale_pii_periodically(transactions)
         transactions.add(PayPalTransactionORM(
             paypal_order_id=order_id, user_id=ctx.user.id,
             amount=float(charge.amount), currency=charge.currency,
@@ -98,13 +108,19 @@ class PayPalWalletProcessor:
     def confirm(self, wallet: str, reference: str, ctx: WalletContext) -> WalletResult:
         transactions = PayPalTransactionRepository(ctx.session)
         tx = transactions.get_by_paypal_order_id(reference)
-        if tx is None or tx.user_id != ctx.user.id:
+        user_id = getattr(ctx.user, "id", None)
+        if tx is None or tx.user_id is None or not user_id or tx.user_id != user_id:
             raise PayPalCheckoutError("PayPal payment session not found.")
+        if tx.status in TERMINAL_NON_COMPLETABLE_STATUSES:
+            raise PayPalCheckoutError(NOT_COMPLETABLE_MESSAGE)
         if tx.order_id:
             return WalletResult(SUCCEEDED, reference=reference, order_id=tx.order_id,
                                 order_number=getattr(tx.order, "order_number", None))
         if not tx.capture_id:
             if reference.startswith(SIMULATED_ORDER_PREFIX):
+                # A simulated session created while simulation was on never settles once it is off.
+                if not self._simulate:
+                    raise PayPalCheckoutError("Simulated payments are not enabled in the current environment.")
                 capture_id = f"{SIMULATED_CAPTURE_PREFIX}{reference}"
             else:
                 capture = capture_from_order(self._capture(reference))
@@ -121,7 +137,7 @@ class PayPalWalletProcessor:
         except PayPalAPIError as exc:
             if is_already_captured_error(exc):  # a retry after a lost response
                 return self._client.get_order_details(order_id)
-            logger.warning("PayPal capture of wallet order %s failed: %s (status %s)", order_id, exc, exc.status_code)
+            logger.warning("PayPal capture of wallet order %s failed: %s (details: %s)", order_id, exc, sanitize_paypal_error(exc.details))
             raise PayPalCheckoutError("The Google Pay payment was not completed.")
 
     def _finalizer(self, ctx: WalletContext) -> PayPalOrderFinalizer:
@@ -131,16 +147,14 @@ class PayPalWalletProcessor:
         return PayPalOrderFinalizer(
             transactions=PayPalTransactionRepository(ctx.session), orders=ctx.orders, order_lookup=orders.get,
             order_by_payment_reference=orders.find_by_payment_reference, environment=self._client.environment,
+            refund_capture=lambda capture_id: self._client.refund_capture(capture_id, request_id=f"auto_refund_{capture_id}"),
+            allow_simulation=self._simulate,
         )
 
 
 def paypal_wallet_processor(settings: Dict[str, Any], allow_simulation: bool) -> Optional[PayPalWalletProcessor]:
     """The processor for the decrypted store ``settings``; None while PayPal is not configured (outside simulation)."""
-    client = PayPalClient(
-        client_id=str(settings.get("paypal_client_id") or ""),
-        secret_key=str(settings.get("paypal_secret_key") or ""),
-        environment=str(settings.get("paypal_environment") or "sandbox"),
-    )
+    client = build_paypal_client(settings)
     if not client.is_configured and not allow_simulation:
         return None
     return PayPalWalletProcessor(client, allow_simulation=allow_simulation)

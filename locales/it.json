@@ -6,7 +6,7 @@
   "PayPal Webhook ID": "Webhook ID PayPal",
   "Webhook ID configured in the PayPal developer dashboard.": "ID del Webhook configurato nella dashboard sviluppatori di PayPal.",
   "PayPal Environment (sandbox/production)": "Ambiente PayPal (sandbox/production)",
-  "Set 'sandbox' for testing or 'production' for real charges.": "Imposta 'sandbox' per test o 'production' per addebiti reali.",
+  "'sandbox' for testing or 'production' for real charges. Any other value disables PayPal; a production store never accepts sandbox payments.": "'sandbox' per i test o 'production' per addebiti reali. Qualsiasi altro valore disattiva PayPal; un negozio in produzione non accetta mai pagamenti sandbox.",
   "PayPal Checkout Button": "Pulsante Checkout PayPal",
   "Official PayPal button for single or instant checkout": "Pulsante ufficiale PayPal per checkout singolo o immediato",
   "PayPal Button": "Pulsante PayPal",

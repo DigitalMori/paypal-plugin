@@ -5,9 +5,11 @@ following PayPal v2 Checkout REST API standards.
 """
 
 import base64
+import hashlib
 import logging
+import threading
 import time
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Mapping, Optional, Tuple
 import httpx
 
 from decimal import Decimal
@@ -46,13 +48,63 @@ def format_paypal_amount(amount: Any, currency: str) -> str:
     return f"{Decimal(str(amount)).quantize(minimum_charge(currency), rounding=ROUND_HALF_UP):f}"
 
 
+PRODUCTION = "production"
+SANDBOX = "sandbox"
+_ENVIRONMENT_ALIASES = {"production": PRODUCTION, "live": PRODUCTION, "prod": PRODUCTION, "sandbox": SANDBOX}
+
+
+def normalize_environment(value: Any) -> str:
+    """``production`` or ``sandbox`` (None: the sandbox default); "" for anything else, "" included.
+
+    "" means "not usable" (e.g. sandbox refused on a production store): the client is not configured.
+    """
+    if value is None:
+        return SANDBOX
+    return _ENVIRONMENT_ALIASES.get(str(value).strip().lower(), "")
+
+
 class PayPalAPIError(Exception):
-    """Exception raised when a PayPal API request fails."""
+    """Exception raised when a PayPal API request fails.
+
+    The message never carries the response body: PayPal responses can hold payer data. ``details``
+    keeps the parsed error (needed to recognise ``ORDER_ALREADY_CAPTURED``); log it only through
+    ``sanitize_paypal_error``.
+    """
 
     def __init__(self, message: str, status_code: Optional[int] = None, details: Optional[Dict[str, Any]] = None):
         super().__init__(message)
         self.status_code = status_code
         self.details = details or {}
+
+
+def sanitize_paypal_error(details: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Only the non-sensitive parts of a PayPal error body (name, debug id, issue codes) for the logs."""
+    if not isinstance(details, Mapping):
+        return {}
+    safe: Dict[str, Any] = {k: details[k] for k in ("name", "debug_id", "error") if details.get(k) is not None}
+    issues = [d.get("issue") for d in details.get("details") or [] if isinstance(d, Mapping) and d.get("issue")]
+    if issues:
+        safe["issues"] = issues
+    return safe
+
+
+def _error_details(res: httpx.Response) -> Dict[str, Any]:
+    if not res.headers.get("content-type", "").startswith("application/json"):
+        return {}
+    try:
+        body = res.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _api_error(action: str, res: httpx.Response) -> "PayPalAPIError":
+    return PayPalAPIError(f"PayPal {action} failed (HTTP {res.status_code})", status_code=res.status_code, details=_error_details(res))
+
+
+# OAuth tokens are valid for hours: one per credential pair and process, not one per request.
+_TOKEN_CACHE: Dict[Tuple[str, str, str], Tuple[str, float]] = {}
+_TOKEN_CACHE_LOCK = threading.Lock()
 
 
 class PayPalClient:
@@ -67,11 +119,8 @@ class PayPalClient:
     ):
         self.client_id = (client_id or "").strip()
         self.secret_key = (secret_key or "").strip()
-        self.environment = (environment or "sandbox").strip().lower()
+        self.environment = normalize_environment(environment)
         self.webhook_id = (webhook_id or "").strip()
-
-        self._cached_token: Optional[str] = None
-        self._token_expires_at: float = 0.0
 
     @staticmethod
     def _is_test_env() -> bool:
@@ -89,13 +138,13 @@ class PayPalClient:
 
     @property
     def is_configured(self) -> bool:
-        """Return True if both client_id and secret_key are configured."""
-        return bool(self.client_id and self.secret_key)
+        """Return True if client_id, secret_key and a known environment are configured."""
+        return bool(self.client_id and self.secret_key and self.environment)
 
     @property
     def base_url(self) -> str:
         """Select appropriate PayPal base URL depending on configured environment."""
-        if self.environment == "production":
+        if self.environment == PRODUCTION:
             return PRODUCTION_BASE_URL
         return SANDBOX_BASE_URL
 
@@ -105,14 +154,20 @@ class PayPalClient:
         encoded = base64.b64encode(credentials.encode("utf-8")).decode("utf-8")
         return f"Basic {encoded}"
 
+    def _token_cache_key(self) -> Tuple[str, str, str]:
+        return (self.environment, self.client_id, hashlib.sha256(self.secret_key.encode("utf-8")).hexdigest())
+
     def get_access_token(self, force_refresh: bool = False) -> str:
-        """Obtain or return cached OAuth 2.0 access token."""
+        """Obtain or return the cached OAuth 2.0 access token (shared by every client of the process)."""
         if not self.is_configured:
             raise PayPalAPIError("PayPal Client ID and Secret Key are not configured.")
 
+        key = self._token_cache_key()
         now = time.time()
-        if not force_refresh and self._cached_token and now < self._token_expires_at - 60:
-            return self._cached_token
+        with _TOKEN_CACHE_LOCK:
+            cached = _TOKEN_CACHE.get(key)
+        if not force_refresh and cached and now < cached[1] - 60:
+            return cached[0]
 
         url = f"{self.base_url}/v1/oauth2/token"
         headers = {
@@ -125,14 +180,10 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(url, headers=headers, data=data)
         except Exception as exc:
-            raise PayPalAPIError(f"Network error while requesting the PayPal token: {exc}")
+            raise PayPalAPIError(f"Network error while requesting the PayPal token: {type(exc).__name__}")
 
         if res.status_code != 200:
-            raise PayPalAPIError(
-                f"PayPal authentication failed (HTTP {res.status_code}): {res.text}",
-                status_code=res.status_code,
-                details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
-            )
+            raise _api_error("authentication", res)
 
         json_data = res.json()
         token = json_data.get("access_token")
@@ -141,8 +192,8 @@ class PayPalClient:
         if not token:
             raise PayPalAPIError("PayPal response without a valid access_token.")
 
-        self._cached_token = token
-        self._token_expires_at = now + expires_in
+        with _TOKEN_CACHE_LOCK:
+            _TOKEN_CACHE[key] = (token, now + expires_in)
         return token
 
     def create_order(
@@ -204,14 +255,10 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(url, headers=headers, json=payload)
         except Exception as exc:
-            raise PayPalAPIError(f"Network error while creating the PayPal order: {exc}")
+            raise PayPalAPIError(f"Network error while creating the PayPal order: {type(exc).__name__}")
 
         if res.status_code not in (200, 201):
-            raise PayPalAPIError(
-                f"PayPal order creation failed (HTTP {res.status_code}): {res.text}",
-                status_code=res.status_code,
-                details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
-            )
+            raise _api_error("order creation", res)
 
         return res.json()
 
@@ -232,12 +279,9 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(f"{self.base_url}/v2/checkout/orders", headers=headers, json=payload)
         except Exception as exc:
-            raise PayPalAPIError(f"Network error while creating the PayPal order: {exc}")
+            raise PayPalAPIError(f"Network error while creating the PayPal order: {type(exc).__name__}")
         if res.status_code not in (200, 201):
-            raise PayPalAPIError(
-                f"PayPal order creation failed (HTTP {res.status_code}): {res.text}", status_code=res.status_code,
-                details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
-            )
+            raise _api_error("order creation", res)
         return res.json()
 
     def capture_order(self, paypal_order_id: str) -> Dict[str, Any]:
@@ -255,14 +299,10 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(url, headers=headers, json={})
         except Exception as exc:
-            raise PayPalAPIError(f"Network error while capturing the PayPal order: {exc}")
+            raise PayPalAPIError(f"Network error while capturing the PayPal order: {type(exc).__name__}")
 
         if res.status_code not in (200, 201):
-            raise PayPalAPIError(
-                f"PayPal order capture failed (HTTP {res.status_code}): {res.text}",
-                status_code=res.status_code,
-                details=res.json() if res.headers.get("content-type", "").startswith("application/json") else {},
-            )
+            raise _api_error("order capture", res)
 
         return res.json()
 
@@ -280,13 +320,10 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.get(url, headers=headers)
         except Exception as exc:
-            raise PayPalAPIError(f"Network error while retrieving the PayPal order: {exc}")
+            raise PayPalAPIError(f"Network error while retrieving the PayPal order: {type(exc).__name__}")
 
         if res.status_code != 200:
-            raise PayPalAPIError(
-                f"PayPal order retrieval failed (HTTP {res.status_code}): {res.text}",
-                status_code=res.status_code,
-            )
+            raise _api_error("order retrieval", res)
 
         return res.json()
 
@@ -299,16 +336,20 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.get(url, headers={"Authorization": f"Bearer {token}"})
         except Exception as exc:
-            raise PayPalAPIError(f"Network error while reading the PayPal capture: {exc}")
+            raise PayPalAPIError(f"Network error while reading the PayPal capture: {type(exc).__name__}")
         if res.status_code != 200:
-            raise PayPalAPIError(f"PayPal capture lookup failed (HTTP {res.status_code}): {res.text}", status_code=res.status_code)
+            raise _api_error("capture lookup", res)
         return res.json()
 
-    def refund_capture(self, capture_id: str, amount: Optional[float] = None, currency: Optional[str] = None) -> Dict[str, Any]:
+    def refund_capture(
+        self, capture_id: str, amount: Optional[float] = None, currency: Optional[str] = None,
+        request_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Refund a captured payment transaction.
 
         A partial ``amount`` is in the currency the capture was charged in; when ``currency`` is not
         given it is read from the capture, so a converted payment is never refunded in the wrong currency.
+        ``request_id`` (``PayPal-Request-Id``) makes a retried refund idempotent.
         """
         from urllib.parse import quote
         if amount is not None and amount > 0 and not currency:
@@ -321,6 +362,8 @@ class PayPalClient:
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
         }
+        if request_id:
+            headers["PayPal-Request-Id"] = request_id
         payload: Dict[str, Any] = {}
         if amount is not None and amount > 0:
             payload["amount"] = {
@@ -332,13 +375,10 @@ class PayPalClient:
             with httpx.Client(timeout=15.0) as client:
                 res = client.post(url, headers=headers, json=payload)
         except Exception as exc:
-            raise PayPalAPIError(f"Network error during the PayPal refund: {exc}")
+            raise PayPalAPIError(f"Network error during the PayPal refund: {type(exc).__name__}")
 
         if res.status_code not in (200, 201):
-            raise PayPalAPIError(
-                f"PayPal refund failed (HTTP {res.status_code}): {res.text}",
-                status_code=res.status_code,
-            )
+            raise _api_error("refund", res)
 
         return res.json()
 
@@ -388,14 +428,35 @@ class PayPalClient:
         return False
 
 
-def paypal_client_from_settings(settings_orm: Any, default_webhook_id: str = "") -> "PayPalClient":
+def production_environment_of(app_settings: Any, environment: Any) -> str:
+    """The PayPal environment usable by this deployment.
+
+    A production store never takes sandbox payments: sandbox buyer accounts are free, so anyone could
+    pay with them and receive real goods. There the sandbox counts as not configured ("").
+    """
+    env = normalize_environment(environment)
+    if env == SANDBOX and bool(getattr(app_settings, "is_production", False)):
+        logger.error("PayPal is set to the sandbox environment on a production store: PayPal payments are disabled.")
+        return ""
+    return env
+
+
+def build_paypal_client(extra: Mapping[str, Any], default_webhook_id: str = "", app_settings: Any = None) -> "PayPalClient":
+    """A PayPalClient for the decrypted plugin fields ``extra`` of the store settings."""
+    if app_settings is None:
+        from app.core.config import settings as app_settings
+    return PayPalClient(
+        client_id=str(extra.get("paypal_client_id") or ""),
+        secret_key=str(extra.get("paypal_secret_key") or ""),
+        environment=production_environment_of(app_settings, extra.get("paypal_environment") or SANDBOX),
+        webhook_id=str(extra.get("paypal_webhook_id") or "") or default_webhook_id or "",
+    )
+
+
+def paypal_client_from_settings(settings_orm: Any, default_webhook_id: str = "", app_settings: Any = None) -> "PayPalClient":
     """Build a PayPalClient from the plugin fields stored in the store ``extra_settings``."""
     from app.core.security import decrypt_field
 
-    extra = getattr(settings_orm, "extra_settings", None) or {}
-    return PayPalClient(
-        client_id=extra.get("paypal_client_id", ""),
-        secret_key=decrypt_field(extra.get("paypal_secret_key", "")) or "",
-        environment=extra.get("paypal_environment", "sandbox"),
-        webhook_id=extra.get("paypal_webhook_id", "") or default_webhook_id or "",
-    )
+    extra = dict(getattr(settings_orm, "extra_settings", None) or {})
+    extra["paypal_secret_key"] = decrypt_field(extra.get("paypal_secret_key", "")) or ""
+    return build_paypal_client(extra, default_webhook_id=default_webhook_id, app_settings=app_settings)

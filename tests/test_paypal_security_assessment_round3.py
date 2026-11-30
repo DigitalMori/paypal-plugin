@@ -44,22 +44,20 @@ def test_paypal_finalizer_ignores_client_discount_codes_fallback():
         is_pay_in_3=False,
         payment_method="paypal",
     )
-    fallback = SimpleNamespace(discount_codes=["SECRET50"], customer_notes=None, payment_method="paypal")
-    payload = finalizer._order_payload(tx, fallback)
+    payload = finalizer._order_payload(tx)
     assert payload.discount_codes is None
 
 
-def test_paypal_gateway_verify_webhook_requires_headers_in_prod():
-    from app.plugins.paypal.gateway import PayPalPaymentGateway
+def test_paypal_no_longer_ships_the_unused_gateway_with_mock_signatures():
+    """The PaymentGateway adapter (never called by the core) accepted fixed test signatures: it is gone."""
+    import importlib.util
 
-    mock_client = MagicMock()
-    mock_client._is_test_env.return_value = False
-    mock_client.webhook_id = "WH-123"
-    gateway = PayPalPaymentGateway(client_factory=lambda: mock_client)
-    with pytest.raises(ValueError, match="transmission headers"):
-        gateway.verify_webhook(b'{"id":"evt_1"}', "raw-sig-without-headers")
+    from app.core.payment import payment_registry
+    from app.plugins.paypal.plugin import PayPalPlugin
 
-
+    assert importlib.util.find_spec("app.plugins.paypal.gateway") is None
+    PayPalPlugin(settings_loader=lambda _s: SimpleNamespace(extra_settings={})).on_enable(MagicMock())
+    assert payment_registry.get("paypal") is None
 
 
 def test_plugin_archive_blocks_overwriting_builtin_plugin(tmp_path):

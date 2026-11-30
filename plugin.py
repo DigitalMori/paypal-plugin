@@ -4,10 +4,8 @@ from fastapi import APIRouter
 from sqlalchemy.orm import Session
 from app.core.i18n import N_
 from app.core.plugins import BasePlugin
-from app.core.payment import payment_registry
 from app.core.payment_methods import PaymentMethodRule
 from app.plugins.paypal.router import router as paypal_api_router
-from app.plugins.paypal.gateway import PayPalPaymentGateway
 from app.plugins.paypal.service import PayPalClient, paypal_client_from_settings
 from app.plugins.paypal.models import PayPalTransactionORM
 
@@ -98,7 +96,7 @@ class PayPalPlugin(BasePlugin):
                 "label": N_("PayPal Environment (sandbox/production)"),
                 "type": "text",
                 "default": "sandbox",
-                "description": N_("Set 'sandbox' for testing or 'production' for real charges."),
+                "description": N_("'sandbox' for testing or 'production' for real charges. Any other value disables PayPal; a production store never accepts sandbox payments."),
             }
         ]
 
@@ -161,8 +159,9 @@ class PayPalPlugin(BasePlugin):
     def get_wallet_processor(self, settings: Dict[str, Any]) -> Optional[Any]:
         """Charges Google Pay through the PayPal JS SDK (core contract ``app.core.wallets``); None until configured."""
         from app.core.config import settings as app_settings
+        from app.plugins.paypal.env import simulation_allowed
         from app.plugins.paypal.wallet import paypal_wallet_processor
-        return paypal_wallet_processor(settings, allow_simulation=bool(app_settings.DEBUG))
+        return paypal_wallet_processor(settings, allow_simulation=simulation_allowed(app_settings))
 
     def get_storefront_csp_sources(self) -> Dict[str, List[str]]:
         """PayPal JS SDK (googlepay component), loaded only when Google Pay is charged by PayPal."""
@@ -180,11 +179,24 @@ class PayPalPlugin(BasePlugin):
         """Hook into storefront extension points."""
         return {"storefront_scripts": list(_STOREFRONT_SCRIPTS)}
 
-    def on_enable(self, session: Session) -> None:
-        """Register PayPal payment gateway adapter upon plugin enable."""
-        gateway = PayPalPaymentGateway(client_factory=lambda: self._create_paypal_client(session=session))
-        payment_registry.register(gateway)
+    def user_deletion_blockers(self, user_id: int, session: Session) -> List[str]:
+        """Refuse to delete a customer whose PayPal payment was taken but has neither an order nor a refund."""
+        from app.plugins.paypal.repository import PayPalTransactionRepository
 
-    def on_disable(self, session: Session) -> None:
-        """Unregister PayPal payment gateway adapter upon plugin disable."""
-        payment_registry.unregister("paypal")
+        pending = PayPalTransactionRepository(session).unsettled_of_user(user_id)
+        return [
+            f"PayPal payment {tx.capture_id or tx.paypal_order_id} ({tx.status}) has no order and must be refunded first"
+            for tx in pending
+        ]
+
+    def on_user_delete(self, user_id: int, session: Session) -> None:
+        """Drop the deleted customer's PayPal sessions (and their PII) where the DB did not cascade."""
+        from app.plugins.paypal.repository import PayPalTransactionRepository
+
+        repo = PayPalTransactionRepository(session)
+        try:
+            repo.delete_of_user(user_id)
+            repo.commit()
+        except Exception:
+            repo.rollback()
+            raise
