@@ -80,7 +80,7 @@ class PayPalPlugin(BasePlugin):
             {
                 "key": "paypal_secret_key",
                 "label": N_("PayPal Secret Key"),
-                "type": "text",
+                "type": "password",
                 "default": "",
                 "description": N_("Secret Key of the PayPal application for OAuth2 authentication."),
             },
@@ -188,6 +188,24 @@ class PayPalPlugin(BasePlugin):
             f"PayPal payment {tx.capture_id or tx.paypal_order_id} ({tx.status}) has no order and must be refunded first"
             for tx in pending
         ]
+
+    def removal_blockers(self, session: Session) -> List[str]:
+        """Refuse to disable or uninstall PayPal while payments depend on it (core contract ``PluginRemovalGuard``).
+
+        Disabled, its confirmations and webhooks stop answering; uninstalled, its table (the only record of the
+        payment in ZenShop) is dropped. Money taken without an order would be neither completed nor refunded.
+        """
+        from app.plugins.paypal.repository import PayPalTransactionRepository
+
+        repo = PayPalTransactionRepository(session)
+        reasons = [
+            f"PayPal payment {tx.capture_id or tx.paypal_order_id} ({tx.status}) has no order and must be completed or refunded first"
+            for tx in repo.unsettled()
+        ]
+        in_progress = len(repo.in_progress())
+        if in_progress:
+            reasons.append(f"{in_progress} PayPal payment(s) started in the last hours may still be completed by the customer")
+        return reasons
 
     def on_user_delete(self, user_id: int, session: Session) -> None:
         """Drop the deleted customer's PayPal sessions (and their PII) where the DB did not cascade."""

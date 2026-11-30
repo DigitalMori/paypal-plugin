@@ -57,6 +57,19 @@ class PayPalTransactionRepository:
             .one()
         )
 
+    def unsettled(self) -> List[PayPalTransactionORM]:
+        """Every session whose money was taken but that has neither an order nor a refund."""
+        return self.db.query(PayPalTransactionORM).filter(PayPalTransactionORM.status.in_(UNSETTLED_PAID_STATUSES)).all()
+
+    def in_progress(self, max_age_seconds: int = 3 * 3600) -> List[PayPalTransactionORM]:
+        """Sessions started recently and not finished: the customer may be paying right now."""
+        since = utc_now() - timedelta(seconds=max_age_seconds)
+        return (
+            self.db.query(PayPalTransactionORM)
+            .filter(PayPalTransactionORM.status == "CREATED", PayPalTransactionORM.created_at >= since)
+            .all()
+        )
+
     def unsettled_of_user(self, user_id: int) -> List[PayPalTransactionORM]:
         """Sessions of ``user_id`` whose money was taken but that have neither an order nor a refund."""
         return (

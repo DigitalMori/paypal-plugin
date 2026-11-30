@@ -129,3 +129,25 @@ def test_simulation_and_availability(session):
     result = simulated.start(GOOGLE_PAY, "", _request(), ctx)
     assert result.status == SUCCEEDED and result.order_number == "ORD-9"
     assert not simulated.supports("apple_pay")
+
+
+def test_r3_07_stock_gone_before_confirm_means_no_capture(session):
+    """The snapshot is priced again before the capture: no charge (and no refund) for goods that ran out."""
+    from app.core.exceptions import BusinessRuleViolationError
+
+    fake, ctx = FakePayPal(), _ctx(session)
+    processor = PayPalWalletProcessor(fake)
+    started = processor.start(GOOGLE_PAY, "", _request(), ctx)
+    priced = []
+
+    def sold_out(request):
+        priced.append(request)
+        raise BusinessRuleViolationError("Product 1 is out of stock.")
+
+    ctx = WalletContext(session=ctx.session, user=ctx.user, quote=sold_out, charges=ctx.charges,
+                        orders=ctx.orders, store_name=ctx.store_name, store_country=ctx.store_country)
+    with pytest.raises(PayPalCheckoutError, match="out of stock"):
+        processor.confirm(GOOGLE_PAY, started.reference, ctx)
+    assert ("capture", started.reference) not in fake.calls
+    assert priced and priced[0].items[0].product_id == 1 and priced[0].shipping_country == "IT"
+    ctx.orders.create_order.assert_not_called()

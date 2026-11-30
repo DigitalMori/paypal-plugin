@@ -337,6 +337,20 @@ class PayPalClient:
             raise _api_error("capture lookup", res)
         return res.json()
 
+    def get_dispute(self, dispute_id: str) -> Dict[str, Any]:
+        """A customer dispute as PayPal holds it now (status and the disputed transactions)."""
+        from urllib.parse import quote
+        token = self.get_access_token()
+        url = f"{self.base_url}/v1/customer/disputes/{quote(str(dispute_id), safe='')}"
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.get(url, headers={"Authorization": f"Bearer {token}"})
+        except Exception as exc:
+            raise PayPalAPIError(f"Network error while reading the PayPal dispute: {type(exc).__name__}")
+        if res.status_code != 200:
+            raise _api_error("dispute lookup", res)
+        return res.json()
+
     def refund_capture(
         self, capture_id: str, amount: Optional[float] = None, currency: Optional[str] = None,
         request_id: Optional[str] = None,

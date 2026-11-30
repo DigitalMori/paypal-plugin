@@ -1,6 +1,7 @@
 """Request/response models of the PayPal plugin API."""
 
-from typing import List, Optional
+import re
+from typing import Annotated, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -37,6 +38,16 @@ class PayPalShippingInfo(BaseModel):
     def _iso_country(cls, value):
         return iso_country_or_none(value)
 
+    @field_validator("shipping_email", mode="before")
+    @classmethod
+    def _valid_email(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        email = str(value).strip()
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+            raise ValueError("Invalid shipping_email format")
+        return email
+
 
 class CreatePayPalOrderRequest(PayPalShippingInfo):
     items: Optional[List[CreateOrderItemPayload]] = Field(default=None, max_length=200)
@@ -46,10 +57,21 @@ class CreatePayPalOrderRequest(PayPalShippingInfo):
         description="Currency the customer wants to pay in; honoured only when enabled by the store and supported by PayPal",
     )
     reference_id: Optional[str] = Field(default=None, max_length=128)
-    discount_codes: Optional[List[str]] = Field(default=None, max_length=20)
+    discount_codes: Optional[List[Annotated[str, Field(max_length=64)]]] = Field(default=None, max_length=20)
     customer_notes: Optional[str] = Field(default=None, max_length=2000)
     is_pay_in_3: bool = Field(default=False, description="Flag indicating 3-installment payment option")
     locale: Optional[str] = Field(default=None, max_length=10, description="BCP-47 locale (e.g. it-IT, de-DE, fr-FR, es-ES)")
+
+    @field_validator("locale", mode="before")
+    @classmethod
+    def _paypal_locale(cls, value):
+        """Only a well-formed language-REGION tag reaches PayPal; anything else falls back to PayPal's default."""
+        if not isinstance(value, str):
+            return None
+        tag = value.strip().replace("_", "-")
+        if not re.fullmatch(r"[a-z]{2}-[A-Z]{2}", tag):
+            return None
+        return tag
     return_url: Optional[str] = Field(default=None, max_length=500)
     cancel_url: Optional[str] = Field(default=None, max_length=500)
 
@@ -57,6 +79,6 @@ class CreatePayPalOrderRequest(PayPalShippingInfo):
 class CapturePayPalOrderRequest(PayPalShippingInfo):
     paypal_order_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     items: Optional[List[CreateOrderItemPayload]] = Field(default=None, max_length=200)
-    discount_codes: Optional[List[str]] = Field(default=None, max_length=20)
+    discount_codes: Optional[List[Annotated[str, Field(max_length=64)]]] = Field(default=None, max_length=20)
     customer_notes: Optional[str] = Field(default=None, max_length=2000)
     is_pay_in_3: bool = False

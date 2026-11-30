@@ -49,7 +49,9 @@ def test_plugin_credentials_and_smtp_encrypted_at_rest(client, db_session):
                 "paypal_client_id": "CLIENT_ID_12345",
                 "paypal_secret_key": raw_secret,
                 "paypal_environment": "sandbox",
-            }
+            },
+            # Replacing a secret needs the administrator's current password (core, assessment R3-03).
+            "current_password": "adminpassword123",
         },
         headers=headers,
     )

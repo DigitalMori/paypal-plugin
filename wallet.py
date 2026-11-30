@@ -6,12 +6,15 @@ Flow (PayPal "Integrate Google Pay with JS SDK"):
 3. ``start`` (no token): a PayPal order (intent CAPTURE) for the server-side amount -> ``REQUIRES_ACTION``;
 4. browser: ``paypal.Googlepay().confirmOrder({orderId, paymentMethodData})``, plus ``initiatePayerAction``
    when PayPal asks for 3-D Secure (``PAYER_ACTION_REQUIRED``);
-5. ``confirm``: capture, reconcile amount and currency with the snapshot, place the order once.
+5. ``confirm``: re-check stock and discounts, capture, reconcile amount and currency with the snapshot, place the order once.
 """
 
 import logging
 import uuid
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
+
+from app.core.exceptions import BusinessRuleViolationError, DomainValidationError
 
 from app.core.wallets import FAILED, GOOGLE_PAY, REQUIRES_ACTION, SUCCEEDED, WalletContext, WalletResult
 from app.plugins.paypal.errors import PayPalCheckoutError
@@ -123,6 +126,9 @@ class PayPalWalletProcessor:
                     raise PayPalCheckoutError("Simulated payments are not enabled in the current environment.")
                 capture_id = f"{SIMULATED_CAPTURE_PREFIX}{reference}"
             else:
+                # Stock or a discount may have run out since the sheet opened: check before taking the money,
+                # as the PayPal checkout does, instead of charging and refunding.
+                self._revalidate(tx, ctx)
                 capture = capture_from_order(self._capture(reference))
                 if capture is None:
                     return WalletResult(FAILED, reference=reference, message="The Google Pay payment was not completed.")
@@ -130,6 +136,27 @@ class PayPalWalletProcessor:
             tx = self._finalizer(ctx).record_capture(tx, capture_id)
         order = self._finalizer(ctx).finalize_captured_transaction(tx, ctx.user)
         return WalletResult(SUCCEEDED, reference=reference, order_id=order.id, order_number=order.order_number)
+
+    @staticmethod
+    def _revalidate(tx: PayPalTransactionORM, ctx: WalletContext) -> None:
+        """Price the snapshot again (stock, discount eligibility); raises when it can no longer be sold."""
+        saved = tx.shipping_info or {}
+        request = SimpleNamespace(
+            items=[
+                SimpleNamespace(product_id=i["product_id"], variant_id=i.get("variant_id"),
+                                size_value=i.get("size_value"), quantity=i["quantity"])
+                for i in tx.cart_items or []
+            ],
+            discount_codes=tx.discount_codes or None,
+            delivery_method=saved.get("delivery_method"),
+            shipping_country=saved.get("shipping_country"),
+            billing_country=saved.get("billing_country"),
+            shipping_postal_code=saved.get("shipping_postal_code"),
+        )
+        try:
+            ctx.quote(request)
+        except (DomainValidationError, BusinessRuleViolationError) as exc:
+            raise PayPalCheckoutError(str(exc)) from exc
 
     def _capture(self, order_id: str) -> Dict[str, Any]:
         try:

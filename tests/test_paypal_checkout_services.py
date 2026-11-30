@@ -329,12 +329,43 @@ def test_m03_refund_event_is_checked_against_paypal():
     assert tx.status == "COMPLETED"
 
 
+def _dispute_event():
+    return {"event_type": "CUSTOMER.DISPUTE.CREATED", "resource": {
+        "dispute_id": "PP-D-1", "disputed_transactions": [{"seller_transaction_id": "CAP"}]}}
+
+
+def test_r3_06_a_dispute_already_resolved_holds_nothing():
+    """A CUSTOMER.DISPUTE.CREATED replayed after the dispute was closed: PayPal says RESOLVED, the order stays."""
+    tx = _tx(user_id=1, status="COMPLETED", capture_id="CAP", order_id=9)
+    handler, orders = _webhook(tx)
+    handler._transactions.get_by_capture_id.return_value = tx
+    handler._client.get_dispute.return_value = {"dispute_id": "PP-D-1", "status": "RESOLVED",
+                                                "disputed_transactions": [{"seller_transaction_id": "CAP"}]}
+    handler._finalizer._order_lookup = lambda _id: SimpleNamespace(id=9, order_number="ORD-9", status="processing")
+    handler.handle(_dispute_event(), {"paypal-transmission-sig": "sig"})
+    orders.update_status.assert_not_called()
+    assert tx.status == "COMPLETED"
+
+
+def test_r3_06_dispute_lookup_failure_asks_paypal_to_retry():
+    from app.plugins.paypal.service import PayPalAPIError
+
+    tx = _tx(user_id=1, status="CAPTURED", capture_id="CAP")
+    handler, _orders = _webhook(tx)
+    handler._transactions.get_by_capture_id.return_value = tx
+    handler._client.get_dispute.side_effect = PayPalAPIError("down", status_code=503)
+    assert handler.handle(_dispute_event(), {"paypal-transmission-sig": "sig"})["status"] == "retry"
+    assert tx.status == "CAPTURED"
+
+
 def test_m03_dispute_before_the_order_blocks_it_for_good():
     tx = _tx(user_id=1, status="CAPTURED", capture_id="CAP")
     handler, orders = _webhook(tx)
     handler._transactions.get_by_capture_id.return_value = tx
-    handler.handle({"event_type": "CUSTOMER.DISPUTE.CREATED", "resource": {
-        "disputed_transactions": [{"seller_transaction_id": "CAP"}]}}, {"paypal-transmission-sig": "sig"})
+    handler._client.get_dispute.return_value = {"dispute_id": "PP-D-1", "status": "OPEN",
+                                                "disputed_transactions": [{"seller_transaction_id": "CAP"}]}
+    handler.handle(_dispute_event(), {"paypal-transmission-sig": "sig"})
+    handler._client.get_dispute.assert_called_once_with("PP-D-1")
     assert tx.status == "DISPUTED"
     svc, *_ = _service(configured=True, tx=tx)
     with pytest.raises(PayPalCheckoutError, match="refunded or disputed"):

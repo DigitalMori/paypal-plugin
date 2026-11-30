@@ -9,7 +9,7 @@ version is used.
   exactly like the browser capture does, through the shared ``PayPalOrderFinalizer``;
 - refunds and reversals (``PAYMENT.CAPTURE.REFUNDED``, ``PAYMENT.CAPTURE.REVERSED``) cancel an order not
   yet shipped, or make a session without an order non-completable;
-- disputes (``CUSTOMER.DISPUTE.CREATED``) put an order not yet shipped back to pending.
+- disputes (``CUSTOMER.DISPUTE.CREATED``), read again from the API, put an order not yet shipped back to pending.
 
 ``handle`` answers ``{"status": "retry"}`` when PayPal cannot be reached, so the router replies 503 and
 PayPal delivers the event again.
@@ -43,6 +43,9 @@ TRANSMISSION_HEADERS = (
 # Capture states that mean the money went back to the payer for good.
 FULLY_RETURNED_CAPTURE_STATUSES = frozenset({"REFUNDED", "REVERSED"})
 _CAPTURE_LINK = re.compile(r"/v2/payments/captures/([A-Za-z0-9_-]+)/?$")
+_DISPUTE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# Dispute states after which nothing is withheld any more.
+CLOSED_DISPUTE_STATUSES = frozenset({"RESOLVED"})
 
 
 def _header(headers: Mapping[str, str], name: str) -> str:
@@ -213,7 +216,22 @@ class PayPalWebhookHandler:
         return ids
 
     def _disputed(self, resource: Dict[str, Any]) -> None:
-        for capture_id in self._disputed_capture_ids(resource):
+        """A chargeback: applied from the dispute as PayPal holds it now, never from the event snapshot.
+
+        PayPal resends an event unchanged, possibly after the dispute was resolved: a stale copy must not put
+        an order back on hold.
+        """
+        if not any(self._transactions.get_by_capture_id(cid) for cid in self._disputed_capture_ids(resource)):
+            return  # not a dispute on a ZenShop session
+        dispute_id = str(resource.get("dispute_id") or "")
+        if not _DISPUTE_ID.fullmatch(dispute_id):
+            logger.warning("PayPal dispute webhook without a valid dispute id: ignored.")
+            return
+        current = self._read("dispute", dispute_id, self._client.get_dispute)
+        if str(current.get("status") or "").upper() in CLOSED_DISPUTE_STATUSES:
+            logger.info("PayPal dispute %s is already %s: nothing to hold.", dispute_id, current.get("status"))
+            return
+        for capture_id in self._disputed_capture_ids(current):
             tx = self._transactions.get_by_capture_id(capture_id)
             if tx is not None:
                 self._finalizer.payment_disputed(tx)
