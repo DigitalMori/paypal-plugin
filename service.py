@@ -192,10 +192,15 @@ class PayPalClient:
         return_url: Optional[str] = None,
         cancel_url: Optional[str] = None,
         is_pay_in_3: bool = False,
+        brand_name: Optional[str] = None,
+        locale: Optional[str] = None,
+        shipping_preference: str = "NO_SHIPPING",
     ) -> Dict[str, Any]:
         """Create a PayPal v2 order for checkout.
 
         Supports standard single payments and Pay in 3 installments (paylater).
+        Defaults to ``shipping_preference="NO_SHIPPING"`` so the buyer cannot override the
+        checkout shipping country/postal code inside PayPal and cause a VAT/OSS mismatch.
         """
         token = self.get_access_token()
         url = f"{self.base_url}/v2/checkout/orders"
@@ -207,18 +212,21 @@ class PayPalClient:
 
         formatted_amount = format_paypal_amount(max(Decimal(str(amount)), minimum_charge(currency)), currency)
         ref = reference_id or f"ORD-{int(time.time() * 1000)}"
+        safe_brand = (brand_name or "ZenShop").strip()[:127] or "ZenShop"
 
         experience_context: Dict[str, Any] = {
-            "brand_name": "ZenShop",
+            "brand_name": safe_brand,
             "landing_page": "LOGIN",
             "user_action": "PAY_NOW",
+            "shipping_preference": shipping_preference or "NO_SHIPPING",
             "return_url": return_url or "https://example.com/checkout/success",
             "cancel_url": cancel_url or "https://example.com/checkout/cancel",
         }
 
+        if locale:
+            experience_context["locale"] = locale
         if is_pay_in_3:
             experience_context["payment_method_preference"] = "IMMEDIATE_PAYMENT_REQUIRED"
-            experience_context["locale"] = "it-IT"
 
         payload: Dict[str, Any] = {
             "intent": "CAPTURE",
@@ -229,7 +237,7 @@ class PayPalClient:
                         "currency_code": currency.upper(),
                         "value": formatted_amount,
                     },
-                    "description": f"ZenShop Order #{ref}",
+                    "description": f"{safe_brand} Order #{ref}"[:127],
                 }
             ],
             "payment_source": {

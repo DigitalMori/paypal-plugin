@@ -111,14 +111,16 @@ def get_paypal_checkout_service(
     presentment: PresentmentCurrencyPolicy = Depends(get_presentment_policy),
 ) -> PayPalCheckoutService:
     """Compose the PayPal checkout use cases for the current request."""
+    store_settings = store.get_or_create_settings()
     return PayPalCheckoutService(
         client=client,
         transactions=PayPalTransactionRepository(db),
         quoter=checkout_quote_service_for(db, store),
         finalizer=finalizer,
-        currency=store.get_or_create_settings().currency or "EUR",
+        currency=store_settings.currency or "EUR",
         allow_simulation=simulation_allowed(settings),
         charges=presentment,
+        store_name=getattr(store_settings, "store_name", None) or "ZenShop",
     )
 
 

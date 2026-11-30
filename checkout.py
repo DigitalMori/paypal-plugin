@@ -16,6 +16,7 @@ Security invariants:
 - provider error details are logged, never returned to the client.
 """
 
+import inspect
 import logging
 import time
 from types import SimpleNamespace
@@ -60,7 +61,16 @@ class ICheckoutQuoter(Protocol):
         self, items: Any, discount_codes: Any = None, user_id: Optional[int] = None,
         delivery_method: DeliveryMethod = DeliveryMethod.SHIPPING,
         shipping_country: Optional[str] = None, billing_country: Optional[str] = None,
+        shipping_postal_code: Optional[str] = None,
     ) -> CheckoutQuote: ...
+
+
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+        return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        return False
 
 
 class IChargeQuoter(Protocol):
@@ -93,6 +103,7 @@ class PayPalCheckoutService:
         allow_simulation: bool,
         clock: Callable[[], float] = time.time,
         charges: Optional[IChargeQuoter] = None,
+        store_name: str = "ZenShop",
     ):
         self._client = client
         self._transactions = transactions
@@ -103,6 +114,7 @@ class PayPalCheckoutService:
         self._charges: IChargeQuoter = charges or _BaseCurrencyOnly(self._currency)
         self._allow_simulation = allow_simulation
         self._clock = clock
+        self._store_name = (store_name or "ZenShop").strip() or "ZenShop"
 
     # ---- create ------------------------------------------------------------------
 
@@ -119,11 +131,15 @@ class PayPalCheckoutService:
             raise AuthenticationFailedError("Authentication required to start a PayPal payment.")
         # The countries decide where the sale is taxed (OSS, exports): the amount charged must carry the
         # same VAT as the order placed after the capture, which reads them from the session.
-        quote = self._quoter.quote(
-            request.items or [], request.discount_codes, user_id=user_id,
-            delivery_method=DeliveryMethod.coerce(request.delivery_method),
-            shipping_country=request.shipping_country, billing_country=request.billing_country,
-        )
+        quote_kwargs: Dict[str, Any] = {
+            "user_id": user_id,
+            "delivery_method": DeliveryMethod.coerce(request.delivery_method),
+            "shipping_country": request.shipping_country,
+            "billing_country": request.billing_country,
+        }
+        if _supports_kwarg(self._quoter.quote, "shipping_postal_code"):
+            quote_kwargs["shipping_postal_code"] = getattr(request, "shipping_postal_code", None)
+        quote = self._quoter.quote(request.items or [], request.discount_codes, **quote_kwargs)
         charge = self._charges.charge(quote.total, request.currency, PAYPAL_CURRENCIES, PAYPAL_DECIMALS)
         amount = float(max(charge.amount, minimum_charge(charge.currency)))
         if isinstance(self._transactions, PayPalTransactionRepository):
@@ -171,15 +187,22 @@ class PayPalCheckoutService:
             if not self._allow_simulation:
                 raise PayPalCheckoutError("PayPal is not configured in the current environment.")
             return f"sim_order_{int(self._clock() * 1000)}", "CREATED", [], None, True
+        create_kwargs: Dict[str, Any] = {
+            "amount": amount,
+            "currency": currency,
+            "reference_id": request.reference_id,
+            "return_url": return_url,
+            "cancel_url": cancel_url,
+            "is_pay_in_3": request.is_pay_in_3,
+        }
+        if _supports_kwarg(self._client.create_order, "brand_name"):
+            create_kwargs["brand_name"] = self._store_name
+        if _supports_kwarg(self._client.create_order, "locale"):
+            create_kwargs["locale"] = getattr(request, "locale", None)
+        if _supports_kwarg(self._client.create_order, "shipping_preference"):
+            create_kwargs["shipping_preference"] = "NO_SHIPPING"
         try:
-            data = self._client.create_order(
-                amount=amount,
-                currency=currency,
-                reference_id=request.reference_id,
-                return_url=return_url,
-                cancel_url=cancel_url,
-                is_pay_in_3=request.is_pay_in_3,
-            )
+            data = self._client.create_order(**create_kwargs)
         except PayPalAPIError as exc:
             logger.error("PayPal order creation failed: %s (details: %s)", exc, sanitize_paypal_error(getattr(exc, "details", None)))
             raise PayPalCheckoutError("Unable to start the PayPal payment. Please try again later.")
@@ -219,11 +242,15 @@ class PayPalCheckoutService:
                 ]
                 saved = getattr(tx, "shipping_info", None) or {}
                 try:
-                    self._quoter.quote(
-                        snapshot_items, tx.discount_codes or None, user_id=current_user.id,
-                        delivery_method=DeliveryMethod.coerce(saved.get("delivery_method")),
-                        shipping_country=saved.get("shipping_country"), billing_country=saved.get("billing_country"),
-                    )
+                    reval_kwargs: Dict[str, Any] = {
+                        "user_id": current_user.id,
+                        "delivery_method": DeliveryMethod.coerce(saved.get("delivery_method")),
+                        "shipping_country": saved.get("shipping_country"),
+                        "billing_country": saved.get("billing_country"),
+                    }
+                    if _supports_kwarg(self._quoter.quote, "shipping_postal_code"):
+                        reval_kwargs["shipping_postal_code"] = saved.get("shipping_postal_code")
+                    self._quoter.quote(snapshot_items, tx.discount_codes or None, **reval_kwargs)
                 except (DomainValidationError, BusinessRuleViolationError) as exc:
                     raise PayPalCheckoutError(str(exc)) from exc
 

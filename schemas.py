@@ -49,6 +49,7 @@ class CreatePayPalOrderRequest(PayPalShippingInfo):
     discount_codes: Optional[List[str]] = Field(default=None, max_length=20)
     customer_notes: Optional[str] = Field(default=None, max_length=2000)
     is_pay_in_3: bool = Field(default=False, description="Flag indicating 3-installment payment option")
+    locale: Optional[str] = Field(default=None, max_length=10, description="BCP-47 locale (e.g. it-IT, de-DE, fr-FR, es-ES)")
     return_url: Optional[str] = Field(default=None, max_length=500)
     cancel_url: Optional[str] = Field(default=None, max_length=500)
 
