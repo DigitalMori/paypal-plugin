@@ -16,12 +16,15 @@ Security invariants:
 - provider error details are logged, never returned to the client.
 """
 
+from dataclasses import dataclass
+from decimal import Decimal
 import inspect
 import logging
 import time
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 
+from app.core.currencies import DEFAULT_CURRENCY, normalize_code, quantize
 from app.core.delivery_methods import DeliveryMethod
 from app.core.exceptions import AuthenticationFailedError, BusinessRuleViolationError, DomainValidationError
 from app.plugins.paypal.errors import PayPalCheckoutError, PayPalSessionForbiddenError
@@ -49,9 +52,26 @@ from app.plugins.paypal.service import (
 )
 from app.schemas.user import UserInternal
 from app.services.checkout import CheckoutQuote
-from app.services.currency.presentment import ChargeQuote
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ChargeQuote:
+    amount: Decimal
+    currency: str
+    base_amount: Decimal
+    base_currency: str
+    exchange_rate: Decimal = Decimal("1")
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "amount": float(self.amount),
+            "currency": self.currency,
+            "base_amount": float(self.base_amount),
+            "base_currency": self.base_currency,
+            "exchange_rate": float(self.exchange_rate),
+        }
 
 MINIMUM_CHARGE = 0.01
 
@@ -82,12 +102,10 @@ class IChargeQuoter(Protocol):
 class _BaseCurrencyOnly:
     """Charge quoter without conversion: everything is charged in the store currency."""
 
-    def __init__(self, currency: str):
-        self._currency = currency
+    def __init__(self, currency: str = DEFAULT_CURRENCY):
+        self._currency = normalize_code(currency) or DEFAULT_CURRENCY
 
-    def charge(self, base_amount: Any, requested: Optional[str], accepted: Any = None, decimals: Any = None) -> ChargeQuote:
-        from decimal import Decimal
-        from app.core.currencies import quantize
+    def charge(self, base_amount: Any, requested: Optional[str] = None, accepted: Any = None, decimals: Any = None) -> ChargeQuote:
         value = quantize(base_amount, self._currency)
         return ChargeQuote(value, self._currency, value, self._currency, Decimal(1))
 

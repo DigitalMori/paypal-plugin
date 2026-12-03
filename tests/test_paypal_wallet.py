@@ -17,7 +17,6 @@ from app.plugins.paypal.models import PayPalTransactionORM
 from app.plugins.paypal.service import PayPalAPIError
 from app.plugins.paypal.wallet import PayPalWalletProcessor, paypal_wallet_processor
 from app.schemas.wallets import WalletPayRequest
-from app.services.currency.presentment import ChargeQuote
 
 
 @pytest.fixture
@@ -58,12 +57,10 @@ class FakePayPal:
 
 def _ctx(session, user_id=7):
     quote = SimpleNamespace(total=30.0, lines=[SimpleNamespace(snapshot=lambda: {"product_id": 1, "quantity": 1})])
-    charges = MagicMock()
-    charges.charge.return_value = ChargeQuote(Decimal("30.00"), "EUR", Decimal("30.00"), "EUR", Decimal("1"))
     orders = MagicMock()
     orders.create_order.return_value = SimpleNamespace(id=9, order_number="ORD-9", total_amount=30.0)
-    return WalletContext(session=session, user=SimpleNamespace(id=user_id), quote=lambda _r: quote, charges=charges,
-                         orders=orders, store_name="Zen", store_country="IT")
+    return WalletContext(session=session, user=SimpleNamespace(id=user_id), quote=lambda _r: quote,
+                         orders=orders, store_name="Zen", store_country="IT", store_currency="EUR")
 
 
 def _request():
@@ -144,8 +141,9 @@ def test_r3_07_stock_gone_before_confirm_means_no_capture(session):
         priced.append(request)
         raise BusinessRuleViolationError("Product 1 is out of stock.")
 
-    ctx = WalletContext(session=ctx.session, user=ctx.user, quote=sold_out, charges=ctx.charges,
-                        orders=ctx.orders, store_name=ctx.store_name, store_country=ctx.store_country)
+    ctx = WalletContext(session=ctx.session, user=ctx.user, quote=sold_out,
+                        orders=ctx.orders, store_name=ctx.store_name, store_country=ctx.store_country,
+                        store_currency=ctx.store_currency)
     with pytest.raises(PayPalCheckoutError, match="out of stock"):
         processor.confirm(GOOGLE_PAY, started.reference, ctx)
     assert ("capture", started.reference) not in fake.calls

@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 from app.core.exceptions import BusinessRuleViolationError, DomainValidationError
 
 from app.core.wallets import FAILED, GOOGLE_PAY, REQUIRES_ACTION, SUCCEEDED, WalletContext, WalletResult
+from app.plugins.paypal.checkout import _BaseCurrencyOnly
 from app.plugins.paypal.errors import PayPalCheckoutError
 from app.plugins.paypal.finalizer import (
     NOT_COMPLETABLE_MESSAGE,
@@ -57,7 +58,8 @@ class PayPalWalletProcessor:
 
     def _charge(self, request: Any, ctx: WalletContext):
         quote = ctx.quote(request)
-        charge = ctx.charges.charge(quote.total, getattr(request, "currency", None), PAYPAL_CURRENCIES, PAYPAL_DECIMALS)
+        charges = getattr(ctx, "charges", None) or _BaseCurrencyOnly(getattr(ctx, "store_currency", "EUR"))
+        charge = charges.charge(quote.total, getattr(request, "currency", None), PAYPAL_CURRENCIES, PAYPAL_DECIMALS)
         if charge.amount < minimum_charge(charge.currency):
             raise PayPalCheckoutError("The order total is below the minimum amount accepted by PayPal.")
         return quote, charge

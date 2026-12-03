@@ -28,7 +28,6 @@ from app.repositories.user import UserRepository
 from app.routes.order import get_order_controller
 from app.schemas.user import UserInternal
 from app.core.collaborators import checkout_quote_service_for, order_repository_for
-from app.services.currency import PresentmentCurrencyPolicy, get_presentment_policy
 from app.plugins.paypal.service import PAYPAL_CURRENCIES
 from app.services.purchasing import IPurchasingPolicy, get_purchasing_policy
 from app.services.store_settings import IStoreSettingsProvider, get_store_settings_provider
@@ -108,7 +107,6 @@ def get_paypal_checkout_service(
     store: IStoreSettingsProvider = Depends(get_store_settings_provider),
     db: Session = Depends(get_db),
     finalizer: PayPalOrderFinalizer = Depends(get_paypal_order_finalizer),
-    presentment: PresentmentCurrencyPolicy = Depends(get_presentment_policy),
 ) -> PayPalCheckoutService:
     """Compose the PayPal checkout use cases for the current request."""
     store_settings = store.get_or_create_settings()
@@ -119,7 +117,6 @@ def get_paypal_checkout_service(
         finalizer=finalizer,
         currency=store_settings.currency or "EUR",
         allow_simulation=simulation_allowed(settings),
-        charges=presentment,
         store_name=getattr(store_settings, "store_name", None) or "ZenShop",
     )
 
