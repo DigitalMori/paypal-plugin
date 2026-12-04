@@ -181,6 +181,7 @@ def capture_paypal_order(
 ) -> Dict[str, Any]:
     """Capture PayPal order, reconcile server-side transaction, and create confirmed customer order."""
     purchasing_policy.assert_purchases_enabled()
+    ensure_email_verified(current_user)  # before the capture: money is never taken for an order that would be refused
     return checkout.capture_order(payload, current_user)
 
 

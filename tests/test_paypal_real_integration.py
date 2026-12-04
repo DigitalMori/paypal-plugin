@@ -352,6 +352,7 @@ def test_paypal_unauthorized_user_rejected():
     assert create_res.status_code == 200
     order_id = create_res.json()["order_id"]
 
+    from app.core.utils import utc_now
     from app.db.session import SessionLocal
     from app.db.models import RoleORM, UserORM
     with SessionLocal() as db:
@@ -367,6 +368,9 @@ def test_paypal_unauthorized_user_rejected():
             db.add(other)
             db.commit()
             db.refresh(other)
+        # A confirmed address, so the refusal below is about ownership and not about e-mail verification.
+        other.email_verified_at = utc_now()
+        db.commit()
         other_headers = make_auth_headers(user_id=other.id, role="customer")
 
     res = client.post(
