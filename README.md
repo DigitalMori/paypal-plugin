@@ -29,9 +29,8 @@ flag `ALLOW_PAYMENT_SIMULATION=true` in a development/test environment; `DEBUG` 
 Install it from the ZenShop Workshop, or copy this repository to `app/plugins/paypal` of a ZenShop checkout.
 
 ## Release
-`.github/workflows/release.yml` publishes a release when `version` in `plugin.py` has no `vX.Y.Z` tag yet: it runs
-the tests against the ZenShop core (with the optional `ZENSHOP_CORE_TOKEN` secret, read-only access to the private
-core repository), then creates the tag and the GitHub release. Bump `version` and push to `main` to release; then
+`.github/workflows/release.yml` publishes a release when `version` in `plugin.py` has no `vX.Y.Z` tag yet: it creates
+the tag and the GitHub release (no tests run in CI and no secrets are needed: run the tests locally first, see below). Bump `version` and push to `main` to release; then
 import the tag from the ZenShop Workshop dashboard.
 
 ## Tests
