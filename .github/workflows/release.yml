@@ -103,6 +103,8 @@ jobs:
       - name: Install the core and this plugin
         run: |
           pip install -r core/requirements.txt
+          reqs="plugin/requirements.txt"
+          if [ -f "$reqs" ]; then pip install -r "$reqs"; fi
           # The core loads plugins only from inside app/plugins (it refuses symlinks pointing outside).
           mkdir -p "core/app/plugins/$PLUGIN_PACKAGE"
           rsync -a --exclude .git --exclude .github --exclude tests plugin/ "core/app/plugins/$PLUGIN_PACKAGE/"
