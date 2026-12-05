@@ -195,6 +195,7 @@ class PayPalClient:
         brand_name: Optional[str] = None,
         locale: Optional[str] = None,
         shipping_preference: str = "NO_SHIPPING",
+        authorize_only: bool = False,
     ) -> Dict[str, Any]:
         """Create a PayPal v2 order for checkout.
 
@@ -229,7 +230,7 @@ class PayPalClient:
             experience_context["payment_method_preference"] = "IMMEDIATE_PAYMENT_REQUIRED"
 
         payload: Dict[str, Any] = {
-            "intent": "CAPTURE",
+            "intent": "AUTHORIZE" if authorize_only else "CAPTURE",
             "purchase_units": [
                 {
                     "reference_id": ref,
@@ -301,6 +302,55 @@ class PayPalClient:
             raise _api_error("order capture", res)
 
         return res.json()
+
+    def authorize_order(self, paypal_order_id: str) -> Dict[str, Any]:
+        """Authorize an approved order created with intent AUTHORIZE: the money is held, not taken."""
+        from urllib.parse import quote
+        return self._post_json(f"/v2/checkout/orders/{quote(str(paypal_order_id), safe='')}/authorize", "order authorization")
+
+    def capture_authorization(self, authorization_id: str, request_id: Optional[str] = None) -> Dict[str, Any]:
+        """Take the whole authorized amount (the final capture). ``request_id`` makes a retry idempotent."""
+        from urllib.parse import quote
+        return self._post_json(
+            f"/v2/payments/authorizations/{quote(str(authorization_id), safe='')}/capture", "authorization capture",
+            {"final_capture": True}, request_id,
+        )
+
+    def void_authorization(self, authorization_id: str, request_id: Optional[str] = None) -> Dict[str, Any]:
+        """Release an authorization: the customer is never charged."""
+        from urllib.parse import quote
+        return self._post_json(
+            f"/v2/payments/authorizations/{quote(str(authorization_id), safe='')}/void", "authorization release",
+            None, request_id,
+        )
+
+    def get_authorization(self, authorization_id: str) -> Dict[str, Any]:
+        """An authorization as PayPal holds it now (CREATED, CAPTURED, VOIDED, EXPIRED ...)."""
+        from urllib.parse import quote
+        token = self.get_access_token()
+        url = f"{self.base_url}/v2/payments/authorizations/{quote(str(authorization_id), safe='')}"
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.get(url, headers={"Authorization": f"Bearer {token}"})
+        except Exception as exc:
+            raise PayPalAPIError(f"Network error while reading the PayPal authorization: {type(exc).__name__}")
+        if res.status_code != 200:
+            raise _api_error("authorization lookup", res)
+        return res.json()
+
+    def _post_json(self, path: str, what: str, body: Optional[Dict[str, Any]] = None, request_id: Optional[str] = None) -> Dict[str, Any]:
+        token = self.get_access_token()
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Prefer": "return=representation"}
+        if request_id:
+            headers["PayPal-Request-Id"] = request_id
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(f"{self.base_url}{path}", headers=headers, json=body if body is not None else {})
+        except Exception as exc:
+            raise PayPalAPIError(f"Network error during the PayPal {what}: {type(exc).__name__}")
+        if res.status_code not in (200, 201, 204):
+            raise _api_error(what, res)
+        return res.json() if res.content else {}
 
     def get_order_details(self, paypal_order_id: str) -> Dict[str, Any]:
         """Retrieve details of an existing PayPal order."""

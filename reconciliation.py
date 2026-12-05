@@ -22,6 +22,13 @@ def capture_from_order(order_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return captures[0] if captures else None
 
 
+def authorization_from_order(order_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """First authorization of a PayPal order payload (authorize response or order details)."""
+    units = order_data.get("purchase_units") or []
+    authorizations = (units[0].get("payments") or {}).get("authorizations") or [] if units else []
+    return authorizations[0] if authorizations else None
+
+
 def _cents(value: Any) -> Optional[Decimal]:
     """``value`` as an exact two-decimal amount (the precision of every PayPal currency at most), or None if unreadable."""
     try:
@@ -54,6 +61,35 @@ def verify_capture(capture: Optional[Dict[str, Any]], tx: Any) -> str:
     if not capture_id:
         raise PayPalCheckoutError("Invalid response from the payment provider.")
     return capture_id
+
+
+def verify_authorization(authorization: Optional[Dict[str, Any]], tx: Any) -> str:
+    """Return the authorization id when the held amount settles the session snapshot; raise otherwise."""
+    reference = getattr(tx, "paypal_order_id", "?")
+    if not authorization:
+        logger.error("PayPal authorization missing for order %s", reference)
+        raise PayPalCheckoutError("Invalid response from the payment provider.")
+    if authorization.get("status") != "CREATED":  # CREATED: approved and funds reserved
+        logger.warning("PayPal authorization status not CREATED for %s: %s", reference, authorization.get("status"))
+        raise PayPalCheckoutError("PayPal payment authorization not completed.")
+    amount_info = authorization.get("amount") or {}
+    value, currency = amount_info.get("value"), (amount_info.get("currency_code") or "").upper()
+    if _cents(value) is None or _cents(value) != _cents(tx.amount):
+        logger.error("Amount mismatch for order %s: authorized %s %s vs expected %s %s", reference, value, currency, tx.amount, tx.currency)
+        raise PayPalCheckoutError("Amount reconciliation failed: the paid amount does not match the expected order.")
+    if currency != (tx.currency or "").upper():
+        logger.error("Currency mismatch for order %s: authorized %s vs expected %s", reference, currency, tx.currency)
+        raise PayPalCheckoutError("Currency reconciliation failed: the currency does not match the expected order.")
+    if not authorization.get("id"):
+        raise PayPalCheckoutError("Invalid response from the payment provider.")
+    return authorization["id"]
+
+
+def is_already_authorized_error(exc: Any) -> bool:
+    """PayPal answered that the order was authorized before (e.g. a lost response or a retry)."""
+    details = getattr(exc, "details", None) or {}
+    issues = [d.get("issue") for d in details.get("details", []) if isinstance(d, dict)]
+    return getattr(exc, "status_code", None) == 422 and "ORDER_ALREADY_AUTHORIZED" in issues
 
 
 def is_already_captured_error(exc: Any) -> bool:

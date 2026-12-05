@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from app.plugins.paypal.errors import PayPalCheckoutError, PayPalConfigurationError
 from app.plugins.paypal.finalizer import TERMINAL_NON_COMPLETABLE_STATUSES, PayPalOrderFinalizer
 from app.plugins.paypal.models import PayPalTransactionORM
-from app.plugins.paypal.reconciliation import capture_from_order, verify_capture
+from app.plugins.paypal.reconciliation import authorization_from_order, capture_from_order, verify_authorization, verify_capture
 from app.plugins.paypal.repository import PayPalTransactionRepository
 from app.plugins.paypal.service import PayPalAPIError, PayPalClient, sanitize_paypal_error
 from app.schemas.user import UserInternal
@@ -156,8 +156,9 @@ class PayPalWebhookHandler:
 
         # Never settle on the event snapshot: read the order as PayPal holds it now.
         current = self._read("order", tx.paypal_order_id, self._client.get_order_details)
+        authorization = authorization_from_order(current) if not capture_from_order(current) else None
         try:
-            capture_id = verify_capture(capture_from_order(current), tx)
+            capture_id = verify_authorization(authorization, tx) if authorization else verify_capture(capture_from_order(current), tx)
         except PayPalCheckoutError:
             logger.critical(
                 "PayPal webhook %s for session %s: PayPal's current order does not settle the snapshot (amount, currency, "
@@ -165,7 +166,7 @@ class PayPalWebhookHandler:
             )
             return
         try:
-            tx = self._finalizer.record_capture(tx, capture_id)
+            tx = self._finalizer.record_capture(tx, capture_id, **({"authorized": True} if authorization else {}))
         except PayPalCheckoutError:
             logger.error("PayPal session %s cannot record capture %s.", tx.paypal_order_id, capture_id)
             return

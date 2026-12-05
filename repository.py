@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # their order or refund keep it until they are settled.
 PII_RETENTION = timedelta(days=30)
 DISPUTE_PII_RETENTION = timedelta(days=180)
-REDACTABLE_STATUSES = ("CREATED", "COMPLETED", "REFUNDED", "FAILED")
+REDACTABLE_STATUSES = ("CREATED", "COMPLETED", "REFUNDED", "FAILED", "VOIDED")
 LATE_REDACTABLE_STATUSES = ("DISPUTED",)
 # Money taken but no order (yet) and no refund: once the account is gone nobody can complete them.
 UNSETTLED_PAID_STATUSES = ("CAPTURED", "REFUND_PENDING")
@@ -69,6 +69,10 @@ class PayPalTransactionRepository:
     def unsettled(self) -> List[PayPalTransactionORM]:
         """Every session whose money was taken but that has neither an order nor a refund."""
         return self.db.query(PayPalTransactionORM).filter(PayPalTransactionORM.status.in_(UNSETTLED_PAID_STATUSES)).all()
+
+    def awaiting_capture(self) -> List[PayPalTransactionORM]:
+        """Sessions whose money is only held: their order must still ship (capture) or be cancelled (release)."""
+        return self.db.query(PayPalTransactionORM).filter(PayPalTransactionORM.status == "AUTHORIZED").all()
 
     def in_progress(self, max_age_seconds: int = 3 * 3600) -> List[PayPalTransactionORM]:
         """Sessions started recently and not finished: the customer may be paying right now."""

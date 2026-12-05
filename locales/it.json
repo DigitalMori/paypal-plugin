@@ -23,5 +23,7 @@
   "Error starting the PayPal payment.": "Errore durante l'avvio del pagamento PayPal.",
   "Error connecting to PayPal.": "Errore durante la connessione a PayPal.",
   "The Google Pay payment was not completed.": "Il pagamento con Google Pay non è stato completato.",
-  "Unable to load the PayPal payment service.": "Impossibile caricare il servizio di pagamento PayPal."
+  "Unable to load the PayPal payment service.": "Impossibile caricare il servizio di pagamento PayPal.",
+  "Capture the payment when the order ships": "Incassa il pagamento alla spedizione dell'ordine",
+  "Off: the payment is taken at checkout. On: PayPal only holds the money and the order's shipment takes it (cancelling the order releases it). PayPal guarantees a held payment for 3 days and can still capture it for up to 29 days if the buyer's funds are available. Pay in 3 is always taken at once.": "Disattivo: il pagamento viene incassato al checkout. Attivo: PayPal trattiene solo il denaro e la spedizione dell'ordine lo incassa (annullando l'ordine viene rilasciato). PayPal garantisce un pagamento trattenuto per 3 giorni e può ancora incassarlo fino a 29 giorni se i fondi dell'acquirente sono disponibili. Il Pay in 3 viene sempre incassato subito."
 }

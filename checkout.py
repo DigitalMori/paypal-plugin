@@ -30,6 +30,7 @@ from app.core.exceptions import AuthenticationFailedError, BusinessRuleViolation
 from app.plugins.paypal.errors import PayPalCheckoutError, PayPalSessionForbiddenError
 from app.plugins.paypal.finalizer import (  # noqa: F401 (IOrderPlacement re-exported for importers)
     _SHIPPING_FIELDS,
+    AUTHORIZE_KEY,
     NOT_COMPLETABLE_MESSAGE,
     SIMULATED_CAPTURE_PREFIX,
     STATUS_CAPTURED,
@@ -39,7 +40,15 @@ from app.plugins.paypal.finalizer import (  # noqa: F401 (IOrderPlacement re-exp
     payment_method_for,
 )
 from app.plugins.paypal.models import PayPalTransactionORM
-from app.plugins.paypal.reconciliation import AMOUNT_TOLERANCE, capture_from_order, is_already_captured_error, verify_capture  # noqa: F401
+from app.plugins.paypal.reconciliation import (  # noqa: F401
+    AMOUNT_TOLERANCE,
+    authorization_from_order,
+    capture_from_order,
+    is_already_authorized_error,
+    is_already_captured_error,
+    verify_authorization,
+    verify_capture,
+)
 from app.plugins.paypal.repository import PayPalTransactionRepository, redact_stale_pii_periodically
 from app.plugins.paypal.schemas import CapturePayPalOrderRequest, CreatePayPalOrderRequest
 from app.plugins.paypal.service import (
@@ -122,6 +131,7 @@ class PayPalCheckoutService:
         clock: Callable[[], float] = time.time,
         charges: Optional[IChargeQuoter] = None,
         store_name: str = "ZenShop",
+        capture_on_shipment: bool = False,
     ):
         self._client = client
         self._transactions = transactions
@@ -133,6 +143,7 @@ class PayPalCheckoutService:
         self._allow_simulation = allow_simulation
         self._clock = clock
         self._store_name = (store_name or "ZenShop").strip() or "ZenShop"
+        self._capture_on_shipment = capture_on_shipment
 
     # ---- create ------------------------------------------------------------------
 
@@ -162,8 +173,10 @@ class PayPalCheckoutService:
         amount = float(max(charge.amount, minimum_charge(charge.currency)))
         if isinstance(self._transactions, PayPalTransactionRepository):
             redact_stale_pii_periodically(self._transactions)
+        # Pay in 3 needs the money at once; wallets have their own flow.
+        authorize_only = self._capture_on_shipment and not request.is_pay_in_3
         order_id, order_status, links, approve_url, simulated = self._start_provider_order(
-            amount, charge.currency, request, return_url, cancel_url
+            amount, charge.currency, request, return_url, cancel_url, authorize_only=authorize_only,
         )
 
         self._transactions.add(PayPalTransactionORM(
@@ -176,7 +189,10 @@ class PayPalCheckoutService:
             exchange_rate=float(charge.exchange_rate),
             status="CREATED",
             cart_items=[line.snapshot() for line in quote.lines],
-            shipping_info=request.model_dump(mode="json", include=set(_SHIPPING_FIELDS)),
+            shipping_info={
+                **request.model_dump(mode="json", include=set(_SHIPPING_FIELDS)),
+                **({AUTHORIZE_KEY: True} if authorize_only and not simulated else {}),
+            },
             discount_codes=request.discount_codes or [],
             customer_notes=request.customer_notes,
             is_pay_in_3=request.is_pay_in_3,
@@ -200,6 +216,7 @@ class PayPalCheckoutService:
 
     def _start_provider_order(
         self, amount: float, currency: str, request: CreatePayPalOrderRequest, return_url: str, cancel_url: str,
+        authorize_only: bool = False,
     ) -> Tuple[str, str, List[Dict[str, Any]], Optional[str], bool]:
         if not self._client.is_configured:
             if not self._allow_simulation:
@@ -219,6 +236,8 @@ class PayPalCheckoutService:
             create_kwargs["locale"] = getattr(request, "locale", None)
         if _supports_kwarg(self._client.create_order, "shipping_preference"):
             create_kwargs["shipping_preference"] = "NO_SHIPPING"
+        if authorize_only:  # the money is only held: shipping the order captures it
+            create_kwargs["authorize_only"] = True
         try:
             data = self._client.create_order(**create_kwargs)
         except PayPalAPIError as exc:
@@ -273,8 +292,13 @@ class PayPalCheckoutService:
                     raise PayPalCheckoutError(str(exc)) from exc
 
             # SECURITY: sim_ ids never bypass capture when PayPal is configured.
-            capture_id = f"{SIMULATED_CAPTURE_PREFIX}{request.paypal_order_id}" if simulated else self._capture_and_reconcile(tx)
-            tx = self._finalizer.record_capture(tx, capture_id)
+            held = bool((getattr(tx, "shipping_info", None) or {}).get(AUTHORIZE_KEY)) and not simulated
+            if held:
+                capture_id = self._authorize_and_reconcile(tx)
+                tx = self._finalizer.record_capture(tx, capture_id, authorized=True)
+            else:
+                capture_id = f"{SIMULATED_CAPTURE_PREFIX}{request.paypal_order_id}" if simulated else self._capture_and_reconcile(tx)
+                tx = self._finalizer.record_capture(tx, capture_id)
 
         order = self._finalizer.finalize_captured_transaction(tx, current_user)
         simulated = tx.capture_id.startswith(SIMULATED_CAPTURE_PREFIX)
@@ -318,6 +342,18 @@ class PayPalCheckoutService:
                 f"PayPal transaction not completed (status: {data.get('status')}). Only the COMPLETED status is considered valid."
             )
         return verify_capture(capture_from_order(data), tx)
+
+    def _authorize_and_reconcile(self, tx: PayPalTransactionORM) -> str:
+        """Authorize with PayPal (hold the money); only an authorization matching the snapshot is accepted."""
+        paypal_order_id = tx.paypal_order_id
+        try:
+            data = self._client.authorize_order(paypal_order_id)
+        except PayPalAPIError as exc:
+            if not is_already_authorized_error(exc):
+                logger.error("PayPal authorization failed for order %s: %s (details: %s)", paypal_order_id, exc, sanitize_paypal_error(getattr(exc, "details", None)))
+                raise PayPalCheckoutError("Unable to complete the PayPal payment. Check your account status or try again.")
+            data = self._order_details(paypal_order_id)  # authorized earlier (lost response): read it instead
+        return verify_authorization(authorization_from_order(data), tx)
 
     def _order_details(self, paypal_order_id: str) -> Dict[str, Any]:
         try:

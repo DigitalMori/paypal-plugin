@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.permissions import get_storefront_user
 from app.core.rate_limit import InMemoryRateLimiter, checkout_limiter
 from app.db.session import get_db
+from app.plugins.paypal.captures import capture_on_shipment_enabled
 from app.plugins.paypal.checkout import PayPalCheckoutService
 from app.plugins.paypal.finalizer import IOrderPlacement, PayPalOrderFinalizer
 from app.plugins.paypal.repository import PayPalTransactionRepository
@@ -118,6 +119,7 @@ def get_paypal_checkout_service(
         currency=store_settings.currency or "EUR",
         allow_simulation=simulation_allowed(settings),
         store_name=getattr(store_settings, "store_name", None) or "ZenShop",
+        capture_on_shipment=capture_on_shipment_enabled(getattr(store_settings, "extra_settings", None)),
     )
 
 

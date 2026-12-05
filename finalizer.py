@@ -33,14 +33,18 @@ logger = logging.getLogger(__name__)
 STATUS_CREATED = "CREATED"
 STATUS_CAPTURED = "CAPTURED"    # money taken by PayPal, ZenShop order not yet created
 STATUS_COMPLETED = "COMPLETED"  # money taken and order created (tx.order_id is set)
+STATUS_AUTHORIZED = "AUTHORIZED"  # money held (``capture_id`` is then the authorization id), order created: captured when it ships
+STATUS_VOIDED = "VOIDED"        # the authorization was released (order cancelled): the customer was never charged
 STATUS_REFUND_PENDING = "REFUND_PENDING"  # order creation failed and the automatic refund did not go through
 STATUS_REFUNDED = "REFUNDED"
 STATUS_DISPUTED = "DISPUTED"    # chargeback opened before any order existed: it must never get one
-TERMINAL_NON_COMPLETABLE_STATUSES = frozenset({STATUS_REFUNDED, STATUS_REFUND_PENDING, STATUS_DISPUTED})
+TERMINAL_NON_COMPLETABLE_STATUSES = frozenset({STATUS_REFUNDED, STATUS_REFUND_PENDING, STATUS_DISPUTED, STATUS_VOIDED})
 # Order statuses whose goods have not left the store yet: a refund/dispute can still stop fulfilment.
 UNFULFILLED_ORDER_STATUSES = frozenset({"pending", "processing"})
 # Orders a return already refunded or cancelled: a refund event of the provider has nothing left to change.
 REFUND_RECORDED_ORDER_STATUSES = frozenset({"refunded", "partially_refunded", "cancelled"})
+# Marks (in the session snapshot) an order created with intent AUTHORIZE: the money is held, not taken.
+AUTHORIZE_KEY = "authorize_only"
 SIMULATED_CAPTURE_PREFIX = "sim_tx_"
 SIMULATED_SESSION_PREFIXES = ("sim_", "SIMGP")
 # CreateOrderPayload.customer_notes limit: the payment prefix plus the customer's notes must fit in it.
@@ -104,8 +108,8 @@ class PayPalOrderFinalizer:
         if is_simulated_capture(capture_id) or str(tx.paypal_order_id or "").startswith(SIMULATED_SESSION_PREFIXES):
             raise PayPalCheckoutError("Simulated payments are not enabled in the current environment.")
 
-    def record_capture(self, tx: PayPalTransactionORM, capture_id: str) -> PayPalTransactionORM:
-        """Durably note that PayPal took the money, before any order is created."""
+    def record_capture(self, tx: PayPalTransactionORM, capture_id: str, authorized: bool = False) -> PayPalTransactionORM:
+        """Durably note that PayPal took (or, ``authorized``, holds) the money, before any order is created."""
         self._ensure_simulation_allowed(tx, capture_id)
         tx = self._transactions.lock(tx)
         if tx.status in TERMINAL_NON_COMPLETABLE_STATUSES:
@@ -119,8 +123,8 @@ class PayPalOrderFinalizer:
             )
             self._transactions.commit()
             raise PayPalCheckoutError("Invalid response from the payment provider.")
-        if tx.status != STATUS_COMPLETED:
-            tx.status = STATUS_CAPTURED
+        if tx.status != STATUS_COMPLETED and not (tx.status == STATUS_AUTHORIZED and tx.order_id):
+            tx.status = STATUS_AUTHORIZED if authorized else STATUS_CAPTURED
             tx.capture_id = capture_id
         self._transactions.commit()
         return tx
@@ -223,7 +227,8 @@ class PayPalOrderFinalizer:
         return order
 
     def _complete(self, tx: PayPalTransactionORM, order_id: int) -> None:
-        tx.status = STATUS_COMPLETED
+        if tx.status != STATUS_AUTHORIZED:  # a held payment stays so until the order ships and it is captured
+            tx.status = STATUS_COMPLETED
         tx.order_id = order_id
         self._transactions.commit()
 

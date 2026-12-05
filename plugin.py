@@ -97,7 +97,14 @@ class PayPalPlugin(BasePlugin):
                 "type": "text",
                 "default": "sandbox",
                 "description": N_("'sandbox' for testing or 'production' for real charges. Any other value disables PayPal; a production store never accepts sandbox payments."),
-            }
+            },
+            {
+                "key": "paypal_capture_on_shipment",
+                "label": N_("Capture the payment when the order ships"),
+                "type": "boolean",
+                "default": False,
+                "description": N_("Off: the payment is taken at checkout. On: PayPal only holds the money and the order's shipment takes it (cancelling the order releases it). PayPal guarantees a held payment for 3 days and can still capture it for up to 29 days if the buyer's funds are available. Pay in 3 is always taken at once."),
+            },
         ]
 
     def __init__(self, settings_loader: Optional[Callable[[Optional[Session]], Any]] = None):
@@ -116,6 +123,18 @@ class PayPalPlugin(BasePlugin):
 
         client = self._create_paypal_client(session)
         return PayPalRefundGateway(client, PayPalTransactionRepository(session)) if client.is_configured else None
+
+    def get_capture_gateway(self, session: Session) -> Optional[Any]:
+        """Capture and release of the authorized payments (core contract ``PaymentCaptureProvider``).
+
+        Available whenever PayPal is configured, even with the setting off: a payment held earlier must
+        still be captured or released.
+        """
+        from app.plugins.paypal.captures import PayPalCaptureGateway
+        from app.plugins.paypal.repository import PayPalTransactionRepository
+
+        client = self._create_paypal_client(session)
+        return PayPalCaptureGateway(client, PayPalTransactionRepository(session)) if client.is_configured else None
 
     def get_custom_layout_widgets(self) -> List[Dict[str, Any]]:
         return [
@@ -210,6 +229,9 @@ class PayPalPlugin(BasePlugin):
             f"PayPal payment {tx.capture_id or tx.paypal_order_id} ({tx.status}) has no order and must be completed or refunded first"
             for tx in repo.unsettled()
         ]
+        held = len(repo.awaiting_capture())
+        if held:
+            reasons.append(f"{held} PayPal payment(s) are only authorized: their orders must ship (capture) or be cancelled (release) first")
         in_progress = len(repo.in_progress())
         if in_progress:
             reasons.append(f"{in_progress} PayPal payment(s) started in the last hours may still be completed by the customer")

@@ -42,3 +42,11 @@ GNU Affero General Public License v3.0 (see [LICENSE](LICENSE)), the same as Zen
 
 ## Refunds
 Recording a return as refunded in ZenShop refunds the customer on the original PayPal payment (converted to the currency charged; one idempotency key per return, so a retry never refunds twice). "Already refunded by hand" only records it.
+
+## Capture on shipment (optional)
+Turn on **Capture the payment when the order ships** and the order is created with intent `AUTHORIZE`: PayPal only holds the money, **shipping the order captures it**, and cancelling it voids the authorization (the customer is never charged). Capturing happens in the core when the order moves to *shipped* or *completed*; if PayPal refuses it (an expired authorization, or a capture it keeps `PENDING`) the order is **not** shipped and staff see why.
+
+- PayPal guarantees a held payment for 3 days and can still capture it for up to 29 days, if the buyer's funds are available.
+- *Pay in 3* and wallet payments are always taken at once.
+- While a payment is held, the session keeps the **authorization id** in its capture column; it becomes the capture id once the money is taken (refunds use it).
+- The plugin cannot be disabled or uninstalled while held payments wait for their shipment.
