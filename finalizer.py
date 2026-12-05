@@ -39,6 +39,8 @@ STATUS_DISPUTED = "DISPUTED"    # chargeback opened before any order existed: it
 TERMINAL_NON_COMPLETABLE_STATUSES = frozenset({STATUS_REFUNDED, STATUS_REFUND_PENDING, STATUS_DISPUTED})
 # Order statuses whose goods have not left the store yet: a refund/dispute can still stop fulfilment.
 UNFULFILLED_ORDER_STATUSES = frozenset({"pending", "processing"})
+# Orders a return already refunded or cancelled: a refund event of the provider has nothing left to change.
+REFUND_RECORDED_ORDER_STATUSES = frozenset({"refunded", "partially_refunded", "cancelled"})
 SIMULATED_CAPTURE_PREFIX = "sim_tx_"
 SIMULATED_SESSION_PREFIXES = ("sim_", "SIMGP")
 # CreateOrderPayload.customer_notes limit: the payment prefix plus the customer's notes must fit in it.
@@ -176,6 +178,9 @@ class PayPalOrderFinalizer:
             return
         label = getattr(order, "order_number", order.id)
         current = str(getattr(order, "status", "") or "").lower()
+        if new_status == "cancelled" and current in REFUND_RECORDED_ORDER_STATUSES:
+            logger.info("PayPal capture %s was %s: order %s is already '%s' (refund made through ZenShop).", tx.capture_id, reason, label, current)
+            return
         if current not in UNFULFILLED_ORDER_STATUSES:
             logger.critical(
                 "PayPal capture %s was %s but order %s is already '%s'. Manual review required.",

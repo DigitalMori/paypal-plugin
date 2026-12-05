@@ -47,6 +47,15 @@ class PayPalTransactionRepository:
             return None
         return self.db.query(PayPalTransactionORM).filter(PayPalTransactionORM.capture_id == capture_id).first()
 
+    def get_by_order_id(self, order_id: int) -> Optional[PayPalTransactionORM]:
+        """The PayPal session that paid ``order_id`` (None for an order paid another way)."""
+        return (
+            self.db.query(PayPalTransactionORM)
+            .filter(PayPalTransactionORM.order_id == order_id)
+            .order_by(PayPalTransactionORM.id.desc())
+            .first()
+        )
+
     def lock(self, tx: PayPalTransactionORM) -> PayPalTransactionORM:
         """Re-read the session under a row lock (SELECT ... FOR UPDATE) until the next commit."""
         return (

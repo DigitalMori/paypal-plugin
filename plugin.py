@@ -109,6 +109,14 @@ class PayPalPlugin(BasePlugin):
         """Helper factory returning PayPalClient initialized with current store settings."""
         return paypal_client_from_settings(self._settings_loader(session))
 
+    def get_refund_gateway(self, session: Session) -> Optional[Any]:
+        """Refunds of the orders PayPal took (core contract ``RefundGatewayProvider``); None until configured."""
+        from app.plugins.paypal.refunds import PayPalRefundGateway
+        from app.plugins.paypal.repository import PayPalTransactionRepository
+
+        client = self._create_paypal_client(session)
+        return PayPalRefundGateway(client, PayPalTransactionRepository(session)) if client.is_configured else None
+
     def get_custom_layout_widgets(self) -> List[Dict[str, Any]]:
         return [
             {

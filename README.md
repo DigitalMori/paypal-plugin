@@ -39,3 +39,6 @@ The tests in `tests/` use ZenShop's fixtures: copy this repository to `app/plugi
 ## License
 
 GNU Affero General Public License v3.0 (see [LICENSE](LICENSE)), the same as ZenShop.
+
+## Refunds
+Recording a return as refunded in ZenShop refunds the customer on the original PayPal payment (converted to the currency charged; one idempotency key per return, so a retry never refunds twice). "Already refunded by hand" only records it.
