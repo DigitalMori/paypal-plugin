@@ -1,7 +1,7 @@
 # Release for the ZenShop Workshop (signature format 4: the Workshop imports a tag of this public repository).
 #
-# Every push to main reads `version` in plugin.py. When tag vX.Y.Z does not exist yet, it creates the tag and the GitHub release "paypal X.Y.Z" on the pushed
-# commit. Otherwise it does nothing. Versions are immutable on the Workshop: to release, bump `version`
+# Every push to main reads `version` in plugin.py. When tag vX.Y.Z does not exist yet, it creates the tag and the GitHub
+# release "paypal X.Y.Z" on the pushed commit. Otherwise it does nothing. Versions are immutable on the Workshop: to release, bump `version`
 # in plugin.py and push.
 #
 # After the release: ZenShop Workshop > Dashboard > Import tag vX.Y.Z. The Workshop pins the tag to its
